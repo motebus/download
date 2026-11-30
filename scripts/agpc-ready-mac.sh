@@ -24,32 +24,42 @@ proxy_prefix=/Library/AGPC/mote-proxy
 proxy_plist="$proxy_prefix/com.agpc.mote-proxy.b.plist"
 proxy_label=com.agpc.mote-proxy
 login_label=com.agpc.sphere-utm
+default_upstreams='r1.ypcloud.com;r2.ypcloud.com;r3.ypcloud.com'
 
 usage() {
     cat <<'EOF'
 Usage: bash agpc-ready-mac.sh [--plan | --verify | --help]
-       bash agpc-ready-mac.sh --install --upstreams 'HOST1;HOST2'
+       bash agpc-ready-mac.sh --install-ssh
+       bash agpc-ready-mac.sh --install [--upstreams 'HOST1;HOST2']
        bash agpc-ready-mac.sh --install --utm-app /path/to/UTM.app --vm-id UUID
        bash agpc-ready-mac.sh --install --utm-app /path/to/UTM.app --vm-id UUID \
-           --guest-ssh-dir DIRECTORY --upstreams 'HOST1;HOST2'
+           --guest-ssh-dir DIRECTORY [--upstreams 'HOST1;HOST2']
   --plan       Print requirements. Default.
   --verify     Verify the controller and signed native proxy and guest installer.
   --install    Configure the Linux amd64 Sphere guest to start at login and
-               install the native B-channel proxy to start at system boot.
+               install the native B-channel proxy and per-user ssh NAME.ultra.
+  --install-ssh  Configure ssh NAME.ultra for this user on an existing Mac Ready installation.
 
-Without --vm-id, the installer provisions a new Ubuntu amd64 VM in UTM
-and installs the pinned UTM release if needed. Supply your deployment's
-upstream hosts. With --vm-id, you can use an existing guest. For an existing
-guest without mbStack and DC, use --guest-ssh-dir and --upstreams. The directory holds
-guest-ssh-key and guest-known-hosts for agpcbuild@127.0.0.1:22242.
-The guest needs Node.js 22 and must forward TCP 6262 to Mac loopback.
-See README.md in the release for requirements and setup.
+Without --vm-id, the installer provisions an Ubuntu amd64 VM in UTM and
+installs the pinned UTM release if needed. If --upstreams is omitted,
+a managed VM keeps its saved upstreams or uses the defaults on first install.
+With --vm-id alone, an existing guest keeps its configuration. To provision
+an existing guest, add --guest-ssh-dir. It must hold guest-ssh-key and
+guest-known-hosts for agpcbuild@127.0.0.1:22242. The guest needs Node.js 22
+and must forward TCP 6262 to Mac loopback.
+After an interruption, rerun the same install command from your Mac desktop.
+A managed Sphere VM already in UTM is reused with its original SSH keys.
 EOF
+    printf 'Default Sphere upstreams: %s\n' "$default_upstreams"
 }
 
 fail() {
     printf 'agpc-ready-mac: %s\n' "$*" >&2
     exit 1
+}
+
+valid_upstreams() {
+    [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?(\;[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?)*$ ]]
 }
 
 verify_sha() {
@@ -111,14 +121,11 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 
 fail() { printf 'Sphere UTM: %s\n' "$*" >&2; exit 1; }
-[[ $# == 5 ]] || fail 'Expected UTM app, state directory, cloud image, guest installer and upstreams.'
+[[ $# == 4 ]] || fail 'Expected UTM app, state directory, guest installer and upstreams.'
 utm=$1
 state=$2
-image=$3
-guest_installer=$4
-upstreams=$5
-[[ "$upstreams" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?(\;[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?)*$ ]] ||
-    fail 'Supply the deployment upstreams as a semicolon-separated list.'
+guest_installer=$3
+upstreams=$4
 
 # Keep the UUID, guest trust files, and seed inputs together on retries.
 [[ ! -L "$state" ]] || fail 'Unexpected symlink at the Sphere state directory.'
@@ -132,15 +139,44 @@ cleanup() { rm -r -- "$scratch"; rmdir "$state/install.lock"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+for name in vm-id upstreams guest-client guest-host known-hosts; do
+    path="$state/$name"
+    [[ ! -L "$path" && ( ! -e "$path" || ( -f "$path" && -O "$path" ) ) ]] ||
+        fail "Unexpected Sphere state file: $path"
+done
 if [[ ! -f "$state/vm-id" ]]; then
+    for name in upstreams guest-client guest-host known-hosts; do
+        [[ ! -e "$state/$name" ]] || fail 'Saved Sphere UUID is missing. Restore the original state before retrying.'
+    done
     uuidgen > "$scratch/vm-id"
     mv "$scratch/vm-id" "$state/vm-id"
 fi
 vm_id=$(cat "$state/vm-id")
 [[ "$vm_id" =~ ^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$ ]] || fail 'Invalid saved Sphere UUID.'
+# Use the same UTM Apple Events interface as import, before fetching the disk.
+printf '%s\n' 'Open UTM and allow Automation when prompted. Checking for the saved Sphere VM...' >&2
+open -a "$utm"
+registered=$(osascript - "$vm_id" <<'APPLE'
+on run argv
+    set expectedID to item 1 of argv
+    tell application id "com.utmapp.UTM" to return (id of every virtual machine) contains expectedID
+end run
+APPLE
+) || fail 'Could not query UTM. Finish UTM setup, allow Automation, then rerun the same install command.'
+[[ "$registered" == true || "$registered" == false ]] || fail 'Unexpected response to the UTM inventory query.'
+if [[ "$registered" == true || -f "$state/known-hosts" ]]; then
+    for name in upstreams guest-client guest-host; do
+        [[ -s "$state/$name" ]] || fail "Existing Sphere VM is missing $name. Restore its original state before retrying."
+    done
+fi
 if [[ -f "$state/upstreams" ]]; then
-    [[ $(cat "$state/upstreams") == "$upstreams" ]] || fail 'Saved Sphere VM uses different upstreams.'
+    saved_upstreams=$(cat "$state/upstreams")
+    upstreams=${upstreams:-$saved_upstreams}
+    valid_upstreams "$upstreams" || fail 'Invalid saved upstream list.'
+    [[ "$saved_upstreams" == "$upstreams" ]] || fail 'Saved Sphere VM uses different upstreams.'
 else
+    upstreams=${upstreams:-$default_upstreams}
+    valid_upstreams "$upstreams" || fail 'Invalid upstream list.'
     printf '%s\n' "$upstreams" > "$scratch/upstreams"
     mv "$scratch/upstreams" "$state/upstreams"
 fi
@@ -149,11 +185,22 @@ for key in guest-host guest-client; do
         ssh-keygen -q -t ed25519 -N '' -C '' -f "$scratch/$key"
         mv "$scratch/$key" "$state/$key"
     fi
-    ssh-keygen -y -f "$state/$key" > "$scratch/$key.pub"
+    ssh-keygen -y -P '' -f "$state/$key" > "$scratch/$key.pub"
 done
 printf '[127.0.0.1]:22242 %s\n' "$(cat "$scratch/guest-host.pub")" > "$scratch/known-hosts"
 
-open -a "$utm"
+if [[ -e "$state/known-hosts" ]] && ! cmp -s "$state/known-hosts" "$scratch/known-hosts"; then
+    fail 'Saved Sphere host key differs from known-hosts. Review the original state before retrying.'
+fi
+if [[ "$registered" == true ]]; then
+    if [[ ! -e "$state/known-hosts" ]]; then mv "$scratch/known-hosts" "$state/known-hosts"; fi
+    printf 'Reusing managed Sphere VM %s.\n' "$vm_id" >&2
+    printf '%s\n' "$vm_id"
+    exit 0
+fi
+if nc -G 1 -z 127.0.0.1 6262 || nc -G 1 -z 127.0.0.1 22242; then
+    fail 'TCP 6262 or 22242 on loopback is in use. Stop the existing VM or select it with --vm-id.'
+fi
 # The AppleScript import expects a package, and UTM copies it to its library.
 vm="$scratch/AGPC Sphere.utm"
 mkdir -p "$vm/Data" "$scratch/seed"
@@ -262,17 +309,16 @@ runcmd:
 CLOUD
 } > "$scratch/seed/user-data"
 
-if ! "$utm/Contents/MacOS/utmctl" list | awk -v id="$vm_id" '$1 == id {found=1} END {exit !found}'; then
-    if nc -G 1 -z 127.0.0.1 6262 || nc -G 1 -z 127.0.0.1 22242; then
-        fail 'TCP 6262 or 22242 on loopback is in use. Stop the existing VM or select it with --vm-id.'
-    fi
-    hdiutil makehybrid -quiet -iso -joliet -iso-volume-name CIDATA -joliet-volume-name CIDATA \
-        -o "$vm/Data/seed.iso" "$scratch/seed" >&2
-    cp "$image" "$vm/Data/sphere.qcow2"
-    # The .utm package contains this Mac's generated SSH host key.
-    chmod 0700 "$vm" "$vm/Data"
-    chmod 0600 "$vm/Data/seed.iso"
-    osascript - "$vm" "$vm_id" >&2 <<'APPLE'
+hdiutil makehybrid -quiet -iso -joliet -iso-volume-name CIDATA -joliet-volume-name CIDATA \
+    -o "$vm/Data/seed.iso" "$scratch/seed" >&2
+# The SHA-256 pin comes from Canonical's signed release manifest.
+printf '%s\n' 'Downloading the Ubuntu amd64 disk for the new Sphere VM...' >&2
+fetch "$ubuntu_url" "$vm/Data/sphere.qcow2"
+verify_sha "$vm/Data/sphere.qcow2" "$ubuntu_sha" 'Canonical Ubuntu amd64 image'
+# The .utm package contains this Mac's generated SSH host key.
+chmod 0700 "$vm" "$vm/Data"
+chmod 0600 "$vm/Data/seed.iso"
+osascript - "$vm" "$vm_id" >&2 <<'APPLE'
 on run argv
     set packageFile to POSIX file (item 1 of argv)
     set expectedId to item 2 of argv
@@ -284,7 +330,6 @@ on run argv
     end timeout
 end run
 APPLE
-fi
 mv "$scratch/known-hosts" "$state/known-hosts"
 printf '%s\n' "$vm_id"
 )
@@ -313,7 +358,10 @@ if [[ "$mode" == --install ]]; then
             --utm-app) utm_app=$2 ;;
             --vm-id) vm_id=$2 ;;
             --guest-ssh-dir) guest_ssh_dir=$2 ;;
-            --upstreams) upstreams=$2 ;;
+            --upstreams)
+                valid_upstreams "$2" || fail 'Invalid upstream list.'
+                upstreams=$2
+                ;;
             *) fail "Unknown argument $1." ;;
         esac
         shift 2
@@ -329,9 +377,11 @@ case "$mode" in
         printf 'Apple Silicon controller %s\nSource: %s/%s\nDestination: ~/.local/bin/agpc\n' \
             "$version" "$release_url" "$archive"
         printf '%s\n' 'Startup: Linux amd64 mbStack and DC in UTM at Mac login; native B-channel proxy at system boot.'
+        printf '%s\n' 'SSH: ssh NAME.ultra tries NAME.local:22, then uses NAME.mote if LAN is unreachable.'
+        printf 'Default Sphere upstreams: %s\n' "$default_upstreams"
         exit 0
         ;;
-    --verify|--install|--install-proxy-startup) ;;
+    --verify|--install|--install-ssh|--install-proxy-startup) ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -350,6 +400,152 @@ proxy_member_hash() {
 
 proxy_members=(mote-proxy-b mote-ssh ssh-proxy com.agpc.mote-proxy.b.plist)
 proxy_runtime=/private/var/db/agpc-mote-proxy
+
+# Keep the installer self-contained on a stock Mac. The route fragment holds
+# canonical names only. OpenSSH probes again on every connection.
+install_ultra_ssh() (
+    set -eu
+    [[ $EUID != 0 ]] || fail 'Run SSH setup as the login user.'
+    local sshdir="$HOME/.ssh" dir="$HOME/.ssh/agpc-ultra" stage path probe_hash
+    for path in "$proxy_prefix/bin/ssh-proxy" "$proxy_prefix/bin/mote-ssh"; do
+        [[ -f "$path" && -x "$path" && ! -L "$path" && $(/usr/bin/stat -f '%u:%OLp' "$path") == 0:755 ]] ||
+            fail "Install the native B-channel proxy before SSH setup: $path"
+    done
+    for path in "$sshdir" "$dir" "$dir/routes"; do
+        [[ ! -L "$path" ]] || fail "Unexpected symlink: $path"
+        [[ -d "$path" ]] || /bin/mkdir -m 0700 "$path"
+        [[ -O "$path" ]] && (( (8#$(/usr/bin/stat -f '%OLp' "$path") & 022) == 0 )) ||
+            fail "SSH directory must be owned by you and protected from other writers: $path"
+    done
+    [[ $(/usr/bin/stat -f '%OLp' "$dir/routes") == 700 ]] || fail "Expected mode 0700 on $dir/routes."
+    stage=$(/usr/bin/mktemp -d "$dir/.install.XXXXXXXX")
+    trap '/bin/rm -rf -- "$stage"' EXIT
+    /bin/cat > "$stage/route" <<'ULTRA_ROUTE'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use Socket qw(getaddrinfo SOCK_STREAM);
+use IO::Socket::IP;
+use Time::HiRes qw(alarm);
+use File::Temp qw(tempfile);
+use FindBin qw($Bin);
+
+my ($op, $name, $hash, $port) = @ARGV;
+defined $name && $name =~ /\A([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.ultra\z/
+    or die "Invalid .ultra host\n";
+my $base = $1;
+$base !~ /\A(?:[0-9]+|b|d|ssh|msg|cx|svc)\z/ or die "Reserved .ultra host\n";
+if ($op eq 'lan' && @ARGV == 2) {
+    local $SIG{ALRM} = sub { exit 1 };
+    alarm 2;  # Bound both mDNS and TCP, including hosts with multiple addresses.
+    my ($error, @addresses) = getaddrinfo("$base.local", '22', { socktype => SOCK_STREAM });
+    exit 1 if $error;
+    for my $address (@addresses) {
+        exit 0 if IO::Socket::IP->new(PeerAddrInfo => [$address], Timeout => 0.5);
+    }
+    exit 1;
+}
+$op eq 'prepare' && @ARGV == 4 && $port eq '22' && $hash =~ /\A[0-9a-f]{40}\z/
+    or die "Invalid OpenSSH route arguments\n";
+my $routes = "$Bin/routes";
+my @st = lstat $routes;
+@st && -d _ && $st[4] == $< && !($st[2] & 0077) or die "Unsafe route directory\n";
+my $fragment = <<"ROUTE";
+Match host $name exec "~/.ssh/agpc-ultra/route lan $name"
+    HostName $base.local
+    ProxyJump none
+    ProxyCommand none
+Match host $name
+    HostName $base.mote
+    ProxyCommand /Library/AGPC/mote-proxy/bin/ssh-proxy %h %p
+    KnownHostsCommand /Library/AGPC/mote-proxy/bin/mote-ssh --known-hosts %h %p
+    HostKeyAlgorithms ssh-ed25519
+    UserKnownHostsFile /dev/null
+    GlobalKnownHostsFile /dev/null
+    CheckHostIP no
+ROUTE
+my ($fh, $tmp) = tempfile('.route-XXXXXXXX', DIR => $routes, UNLINK => 1);
+print {$fh} $fragment or die "Writing route: $!";
+close $fh or die "Closing route: $!";
+rename $tmp, "$routes/$hash" or die "Installing route: $!";
+ULTRA_ROUTE
+    /bin/chmod 0700 "$stage/route"
+    /bin/cat > "$stage/ssh_config" <<'ULTRA_CONFIG'
+Host *.ultra
+    Port 22
+    CanonicalizeHostname yes
+    CanonicalizeMaxDots 0
+    StrictHostKeyChecking yes
+    ControlMaster no
+    ControlPath none
+    ControlPersist no
+    VerifyHostKeyDNS no
+    UpdateHostKeys no
+    ForwardAgent no
+    ForwardX11 no
+Match originalhost *.ultra host *.ultra exec "~/.ssh/agpc-ultra/route prepare '%n' '%C' '%p'"
+    Include ~/.ssh/agpc-ultra/routes/%C
+Match originalhost *.ultra host *.ultra
+    RefuseConnection "Could not select a trusted .ultra SSH route"
+ULTRA_CONFIG
+    /usr/bin/perl -c "$stage/route" 2>"$stage/error" || { /bin/cat "$stage/error" >&2; exit 1; }
+    # Some clients silently ignore an Include containing an unsupported token.
+    # Exercise %C and parse RefuseConnection offline before changing user config.
+    probe_hash=$(/usr/bin/ssh -G -F /dev/null -o ControlPath=%C agpc-check.invalid 2>/dev/null |
+        /usr/bin/awk '$1 == "controlpath" { print $2 }')
+    [[ "$probe_hash" =~ ^[0-9a-f]{40}$ ]] || fail 'OpenSSH did not expand the connection hash.'
+    printf '%s\n' 'HostKeyAlias agpc-include-ok' > "$stage/$probe_hash"
+    { printf '%s\n' 'Include "${AGPC_ULTRA_CHECK_DIR}/%C"'; /bin/cat "$stage/ssh_config"; } > "$stage/features"
+    AGPC_ULTRA_CHECK_DIR="$stage" /usr/bin/ssh -G -F "$stage/features" agpc-check.invalid 2>"$stage/error" |
+        /usr/bin/grep -Fx 'hostkeyalias agpc-include-ok' >/dev/null ||
+        { /bin/cat "$stage/error" >&2; fail 'SSH .ultra routing requires Include %C and RefuseConnection (tested on OpenSSH 10.2).'; }
+    for path in "$dir/route" "$dir/ssh_config" "$sshdir/config"; do
+        [[ ! -L "$path" && ( ! -e "$path" || ( -f "$path" && -O "$path" ) ) ]] ||
+            fail "Unexpected SSH file: $path"
+    done
+    if [[ -e "$dir/route" ]] && ! /usr/bin/cmp -s "$stage/route" "$dir/route"; then
+        fail "Existing route helper requires review: $dir/route"
+    fi
+    if [[ -e "$dir/ssh_config" ]] && ! /usr/bin/cmp -s "$stage/ssh_config" "$dir/ssh_config"; then
+        # Upgrade the standalone configuration verified on M4.
+        verify_sha "$dir/ssh_config" 26351e22945430ffe05857e7ce130281e635fa7e9f97ea7d4b791fae92d2f104 'existing .ultra configuration'
+    fi
+    if [[ -f "$sshdir/config" ]]; then
+        /bin/cp "$sshdir/config" "$stage/original"
+    else
+        : > "$stage/original"
+    fi
+    # First values win in OpenSSH. Scope the early trust settings to .ultra
+    # and restore global scope before the user's original directives.
+    /usr/bin/perl -e '
+        use strict; use warnings; local $/;
+        my $old = <> // "";
+        my $include = "Host *.ultra\n    Include ~/.ssh/agpc-ultra/ssh_config\n";
+        my $reset = "Host *\n\n";
+        my $guard = qq{Match originalhost *.ultra host *.ultra\n    RefuseConnection "Could not select a trusted .ultra SSH route"\n};
+        my $header = $include . $guard . $reset;
+        if (index($old, $header) == 0) { print $old; exit }
+        $old =~ s/\A\Q$include$reset\E//;
+        $old =~ s/^\Q$include\E\z//m;
+        print $header, $old;
+    ' "$stage/original" > "$stage/config"
+    for path in route ssh_config; do
+        if ! /usr/bin/cmp -s "$stage/$path" "$dir/$path"; then
+            /bin/mv -f "$stage/$path" "$dir/$path"
+        fi
+    done
+    if ! /usr/bin/cmp -s "$stage/config" "$sshdir/config"; then
+        [[ ! -e "$sshdir/config" ]] || /usr/bin/cmp -s "$sshdir/config" "$stage/original" ||
+            fail 'SSH configuration changed during installation. Rerun SSH setup.'
+        /bin/mv -f "$stage/config" "$sshdir/config"
+    fi
+    printf '%s\n' 'Configured ssh NAME.ultra (LAN first, B-channel fallback) for this user.'
+)
+
+if [[ "$mode" == --install-ssh ]]; then
+    install_ultra_ssh
+    exit 0
+fi
 
 check_entry() {
     local path=$1 ownership=$2 kind=$3
@@ -491,22 +687,20 @@ fi
 [[ $(/usr/bin/id -u) -ne 0 ]] || fail 'Run without sudo.'
 if [[ "$mode" == --install ]]; then
     [[ ${HOME:-} == /* ]] || fail 'A Mac login home is required.'
+    domain="gui/$(/usr/bin/id -u)"
+    /bin/launchctl print "$domain" >/dev/null || fail 'Log in to the Mac desktop before installing startup.'
     if [[ -n "$utm_app" ]]; then
         [[ "$utm_app" == /* && -d "$utm_app" ]] || fail 'Specify an installed UTM.app by absolute path.'
     fi
     if [[ -z "$vm_id" ]]; then
-        [[ -z "$guest_ssh_dir" && -n "$upstreams" ]] ||
-            fail 'Provide --upstreams to create a new Sphere VM.'
+        [[ -z "$guest_ssh_dir" ]] || fail '--guest-ssh-dir requires --vm-id.'
     elif [[ ! "$vm_id" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]; then
         fail 'Specify the existing Sphere VM UUID with --vm-id.'
     elif [[ -n "$guest_ssh_dir" || -n "$upstreams" ]]; then
         [[ "$guest_ssh_dir" == /* && -f "$guest_ssh_dir/guest-ssh-key" &&
-           -f "$guest_ssh_dir/guest-known-hosts" && -n "$upstreams" ]] ||
-            fail 'Provide a pinned guest SSH directory and semicolon-separated upstream hosts.'
-    fi
-    if [[ -n "$upstreams" ]]; then
-        [[ "$upstreams" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?(\;[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?)*$ ]] ||
-            fail 'Invalid upstream list.'
+           -f "$guest_ssh_dir/guest-known-hosts" ]] ||
+            fail 'Provide a pinned guest SSH directory with --guest-ssh-dir.'
+        upstreams=${upstreams:-$default_upstreams}
     fi
 fi
 
@@ -608,11 +802,7 @@ verify_utm "$utm_app"
 managed_guest=
 if [[ -z "$vm_id" ]]; then
     managed_guest="$HOME/Library/Application Support/AGPC/Sphere"
-    # The SHA-256 pin comes from Canonical's signed release manifest.
-    fetch "$ubuntu_url" "$work/ubuntu.img"
-    verify_sha "$work/ubuntu.img" "$ubuntu_sha" 'Canonical Ubuntu amd64 image'
-    vm_id=$(create_sphere_utm "$utm_app" "$managed_guest" "$work/ubuntu.img" \
-        "$work/install-sphere-guest.sh" "$upstreams")
+    vm_id=$(create_sphere_utm "$utm_app" "$managed_guest" "$work/install-sphere-guest.sh" "$upstreams")
 fi
 
 [[ ${HOME:-} == /* ]] || fail 'A Mac login home is required.'
@@ -637,8 +827,6 @@ login_directory="$HOME/Library/LaunchAgents"
 support="$HOME/Library/Application Support/AGPC"
 login_plist="$login_directory/$login_label.plist"
 launcher="$support/start-sphere-utm"
-domain="gui/$(/usr/bin/id -u)"
-/bin/launchctl print "$domain" >/dev/null || fail 'Log in to the Mac desktop before installing startup.'
 for directory in "$login_directory" "$support"; do
     /bin/mkdir -p "$directory"
     [[ ! -L "$directory" && -O "$directory" ]] || fail "Untrusted directory: $directory"
@@ -736,6 +924,8 @@ install_login_file "$staged_plist" "$login_plist" 0644
 
 if ! /bin/launchctl print "$domain/$login_label" >/dev/null 2>&1; then
     /bin/launchctl bootstrap "$domain" "$login_plist"
+else
+    /bin/launchctl kickstart "$domain/$login_label"
 fi
 printf 'Configured %s to start Sphere at macOS login.\n' "$login_label"
 if [[ -n "$guest_ssh_dir" ]]; then
@@ -772,10 +962,13 @@ if [[ -n "$managed_guest" ]]; then
     done
     printf '%s\n' 'Sphere mbStack and DC are active in the verified guest.'
 fi
-/usr/bin/sudo /bin/bash "$installer" --install-proxy-startup "$work/$proxy_archive"
+printf '%s\n' 'Installing the native B-channel proxy. Enter your Mac administrator password in this Terminal if prompted.'
+/usr/bin/sudo /bin/bash "$installer" --install-proxy-startup "$work/$proxy_archive" ||
+    fail 'Proxy setup did not finish. Review the error above, then rerun the same install command.'
 for ((i=0; i<90; i++)); do
     if [[ -S "$proxy_runtime/run/ssh.sock" ]] &&
-       /bin/launchctl print "system/$proxy_label" | /usr/bin/grep -q '^[[:space:]]*state = running$'; then
+       /bin/launchctl print "system/$proxy_label" | /usr/bin/grep '^[[:space:]]*state = running$' >/dev/null; then
+        install_ultra_ssh
         printf 'B-channel SSH proxy is running. Open a new login session if your group membership was just added.\n'
         exit 0
     fi
