@@ -1,0 +1,92 @@
+{
+  "archive": {
+    "bytes": 31466,
+    "sha256": "b8b9574151be51f01a5f43dae4a05873f3f3ca9314796552d09681103efcc6a9"
+  },
+  "assets": {
+    "MANIFEST.json": {
+      "bytes": 6744,
+      "sha256": "6ba15db316de3eaa42e90f3be9d5b808c351830504397df0cf9ea999905ff923"
+    },
+    "SHA256SUMS": {
+      "bytes": 424,
+      "sha256": "3e2fef22f52b7020c27a65fa814fe6f0727420296304f9a38567160cf49a750e"
+    },
+    "agos-class-agent.deb": {
+      "bytes": 6836,
+      "sha256": "d6a4202be0b3d722fdb0bcd7f6c4342e767544272a338e21da0a736e58c0c65a"
+    },
+    "agos-eis-agent.deb": {
+      "bytes": 6832,
+      "sha256": "6d2bbcc600659663c38fb3c16370c4577d290ee2613c306faa8bb59e2c541dad"
+    },
+    "agos-home-agent.deb": {
+      "bytes": 6828,
+      "sha256": "bd0e486024eda979dc4678aece4c9ba9c3624cb0440a13aed63d334cad5df26f"
+    },
+    "agos-room-agent.deb": {
+      "bytes": 6832,
+      "sha256": "fa12e8a7489680ccae51d724bbed1458908e85a30e10d56df37757613066c98c"
+    }
+  },
+  "job_id": 68596,
+  "pipeline_id": 29474,
+  "producer_manifest": {
+    "bytes": 6096,
+    "sha256": "7dca0aa3f15d490c33b920ebf7e5f127b4751aed5349f9fad0aefba0527c8496"
+  },
+  "schema": "agos.role-publication/v1",
+  "source_commit": "7c338450ae99ad293c849e47b6a3e98012e3b100",
+  "source_project": 1377,
+  "sources": {
+    ".gitignore": {
+      "bytes": 39,
+      "sha256": "3e5b1a54d8767399a3c388ba2ea706e22fb4323fc817c96342dafde153037d54"
+    },
+    ".gitlab-ci.yml": {
+      "bytes": 894,
+      "sha256": "b22b33fc6d733c94609da3f9020959f1c7087e3a440ef13fb22866ec5f338238"
+    },
+    "README.md": {
+      "bytes": 4763,
+      "sha256": "892bce7774e029ecb32e713d616b55b1c863ad33ee6468f86a9fa4ec79705617"
+    },
+    "copyright": {
+      "bytes": 386,
+      "sha256": "a2c1944ce2ba57c8b3b8c865987e2162d09bcdbc38ace83b5603196e75ee6676"
+    },
+    "package-lock.json": {
+      "bytes": 45995,
+      "sha256": "0d32afcda094ff5d940a82ecbc46543915e4b4375f6267837f461ad51896c4ad"
+    },
+    "package.json": {
+      "bytes": 417,
+      "sha256": "73c2b40e964db2e0d4356feff9405ab2d279a5c422de82222b063d2881487d5f"
+    },
+    "package.py": {
+      "bytes": 6672,
+      "sha256": "8fe4a03d3ebf79cc30b835b18008ac0f7783e58569e5e7946127432b5b59fadb"
+    },
+    "role-agent.mjs": {
+      "bytes": 4608,
+      "sha256": "c33a8e7cf5c754c7a128a2d28386e4fb44ce36ce68b33ef2732a03b76a3f73e1"
+    },
+    "role-tools.mjs": {
+      "bytes": 5381,
+      "sha256": "969bfe373ebad2addd2623da40ffc13237faf87fd25922136a94c7bbfad27fcc"
+    },
+    "roles.json": {
+      "bytes": 1228,
+      "sha256": "830c939a8af592d6846a89e3c603503138ec2150d159092e055a26cdbeadd97b"
+    },
+    "test-role-agents.mjs": {
+      "bytes": 8361,
+      "sha256": "9617adac4bd64095e7a611ab3da1ae025bcc4ce02dbd23be51730e438add388e"
+    }
+  },
+  "tag": "agos-role-agent-v0.1.0-preview.1",
+  "test_log": {
+    "bytes": 3249,
+    "sha256": "814ddb9a32e35aa1cf61b7d22b069c63039a90e3ae1d8b7ad15028cb4ec23334"
+  }
+}
