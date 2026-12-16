@@ -345,6 +345,14 @@ def overlay(root, site, evidence_path, base=None):
     print(json.dumps({"native": record["version"], "preserved_files": result["preserved_files"], "changed_paths": result["changed_paths"]}, indent=2))
 
 
+def inventory_file(site, name):
+    """Resolve the two Standard keys in the immutable signed inventory."""
+    path = site / name
+    if name in ("agpc.sh", "agpc.source.json") and not path.exists() and not path.is_symlink():
+        return site / name.replace("agpc.", "agpc-ready.", 1)
+    return path
+
+
 def overlay_windows(root, site, evidence_path, base=None):
     """Advance only the pinned Windows host preview on an existing signed site."""
     before = snapshot(site)
@@ -362,10 +370,11 @@ def overlay_windows(root, site, evidence_path, base=None):
     require(record["linux_profiles"].get("aggregate_tag") == cohort.get("release", {}).get("tag"),
             "existing native profile cohort differs from signed site")
     for name, item in record["files"].items():
+        path = inventory_file(site, name)
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None
-                and (site / name).is_file() and not (site / name).is_symlink()
-                and (site / name).stat().st_size == item["bytes"]
-                and file_digest(site / name) == item["sha256"],
+                and path.is_file() and not path.is_symlink()
+                and path.stat().st_size == item["bytes"]
+                and file_digest(path) == item["sha256"],
                 "existing native file differs from signed metadata")
     prior_sums = {name: item["sha256"] for name, item in record["files"].items()}
     prior_sums["agpc-native.source.json"] = file_digest(site / "agpc-native.source.json")
