@@ -17,7 +17,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     output = root / '.cache/native-apps-acceptance'
     output.mkdir(parents=True, exist_ok=True)
-    _, provenance, files = publish_native.assemble(root)
+    _, provenance, files = publish_native.assemble_private(root)
     script = output / 'agpc-apps.sh'
     script.write_bytes(files['agpc-apps.sh'])
     plan = json.loads(command(['bash', str(script), 'install', '--dry-run', '--json']))

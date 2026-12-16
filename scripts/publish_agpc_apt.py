@@ -12,6 +12,7 @@ import tempfile
 import agpc_profiles
 import publish_apt as apt
 import publish_native as native
+from publish_agpc_full import READY
 
 APT_PATHS = {
     'dists/stable/main/binary-amd64/Packages', 'dists/stable/main/binary-amd64/Packages.gz',
@@ -59,7 +60,7 @@ def sign(root, site):
 
 
 def verify_preserved(before, after, additions):
-    allowed = APT_PATHS | native.CHANGED_PATHS | agpc_profiles.PROFILE_FILES | agpc_profiles.LEGACY_PROFILE_FILES | agpc_profiles.CORE_PROFILE_FILES | agpc_profiles.MESH_PROFILE_FILES | {
+    allowed = set(READY.values()) | APT_PATHS | native.CHANGED_PATHS | agpc_profiles.PROFILE_FILES | agpc_profiles.LEGACY_PROFILE_FILES | agpc_profiles.CORE_PROFILE_FILES | agpc_profiles.MESH_PROFILE_FILES | {
         name + '.asc' for name in agpc_profiles.PROFILE_FILES | agpc_profiles.LEGACY_PROFILE_FILES | agpc_profiles.CORE_PROFILE_FILES | agpc_profiles.MESH_PROFILE_FILES} | {
         'agpc-native.source.json', 'agpc-native.source.json.asc'}
     # Existing pool files never change or disappear, even if a new version is added.
@@ -102,7 +103,8 @@ def promote(root, site, evidence):
               'aggregate_tag': config['release']['tag'], 'source_commit': config['release']['source_commit'],
               'changed_paths': sorted(name for name in after if before.get(name) != after[name]),
               'unchanged_existing_pool_files': sum(name.startswith('pool/') for name in before),
-              'profile_sha256': {name: after[name] for name in sorted(agpc_profiles.profile_files(root))},
+              'profile_sha256': {READY.get(name, name): after[READY.get(name, name)]
+                                 for name in sorted(agpc_profiles.profile_files(root))},
               'native_pages': json.loads(native_evidence.read_text())}
     evidence.write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps({'aggregate_tag': result['aggregate_tag'], 'profile_sha256': result['profile_sha256']}, indent=2))

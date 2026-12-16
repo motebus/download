@@ -231,7 +231,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     output = root / ".cache/native-linux-acceptance"
     output.mkdir(parents=True, exist_ok=True)
-    pins, provenance, files = publish_native.assemble(root)
+    pins, provenance, files = publish_native.assemble_private(root)
     script = output / "agpc.sh"
     script.write_bytes(files["agpc.sh"])
     apps_script = output / "agpc-apps.sh"

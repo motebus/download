@@ -99,13 +99,13 @@ OpenSIPS 管 signaling；RTPengine 管 media；Voice-Mote 管 Agent voice execut
 前置順序：
 
 ```text
-Ubuntu → agpc.sh → AGPC Ready → voice-mote.sh → Voice-Mote Ready
+Ubuntu → agpc-ready.sh → AGPC Ready → voice-mote.sh → Voice-Mote Ready
 ```
 
 正式發布的標準 UX：
 
 ```sh
-sudo ./agpc.sh
+sudo ./agpc-ready.sh
 sudo ./voice-mote.sh
 voice-mote status
 ```
@@ -141,7 +141,7 @@ Bootstrap 流程：
 
 Bootstrap 版本為 `0.1.0-bootstrap.2`，發布目標為 [voice-mote.sh](https://motebus.github.io/download/voice-mote.sh)，附有 script 與 source record 的 archive 簽章。發布來源為 `motebus/download`；詳細操作見 [安裝說明](VOICE-MOTE-INSTALL.md)。
 
-腳本沿用主機既有受信任 APT sources，不新增 repository 或信任金鑰，也不自動執行 `agpc.sh`。此次發布只包含 bootstrap，不包含 `voice-moted` 或 Voice runtime 套件。發布準備時，已驗證的正式 APT 索引尚未包含 `voice-mote`。
+腳本沿用主機既有受信任 APT sources，不新增 repository 或信任金鑰，也不自動執行 `agpc-ready.sh`。此次發布只包含 bootstrap，不包含 `voice-moted` 或 Voice runtime 套件。發布準備時，已驗證的正式 APT 索引尚未包含 `voice-mote`。
 
 預設以 `/usr/bin/agpc-manager ready --json` 檢查 AGPC，要求 `state=ready`、`live_verified=true`，且 scope 不得為 `local-precheck`。目前已知的 local-precheck 契約不足以通過此 gate。已有正式 live acceptance checker 時，可用 `--agpc-verify` 指定其絕對路徑；checker 接受零個參數，只有完整 AGPC Ready 時才能回傳 exit code 0。程式及父目錄必須由 root 擁有、不可由其他使用者寫入且不可為 symlink。
 

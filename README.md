@@ -10,7 +10,7 @@ The signed Pages URLs and installation commands below are available for `v0.3.0-
 | Profile | Download | Includes |
 | --- | --- | --- |
 | Mesh | [agpc-mesh.sh](https://motebus.github.io/download/agpc-mesh.sh) | Core: the `agpc-core` dependency package, Agent Sphere, local AGPC Ultra, Manager, View GUI, medge, CDP, RUN, Mesh runtime, contextd, Redis-backed uchatd, iAgent and vModel |
-| Standard | [agpc.sh](https://motebus.github.io/download/agpc.sh) | The same Core system; byte-identical to the Mesh entry |
+| Ready (Ubuntu) | [agpc-ready.sh](https://motebus.github.io/download/agpc-ready.sh) | Standard profile, the same Core system as Mesh |
 | Full | [agpc-all.sh](https://motebus.github.io/download/agpc-all.sh) | Core plus `agpc-apps`, without downloading Obsidian |
 | Apps | [agpc-apps.sh](https://motebus.github.io/download/agpc-apps.sh) | Application add-on plus the pinned official Obsidian package |
 
@@ -19,6 +19,37 @@ entry; `agpc-mesh` remains the separate Mesh runtime package. Core and Full
 explicitly select the reviewed medge version alongside the Core composition.
 The Core package itself contains metadata, with its native components supplied
 by the pinned package dependencies.
+
+Ready (Ubuntu)
+
+Download the [signature](https://motebus.github.io/download/agpc-ready.sh.asc),
+[source receipt](https://motebus.github.io/download/agpc-ready.source.json)
+and [receipt signature](https://motebus.github.io/download/agpc-ready.source.json.asc)
+alongside the script. With a previously trusted MEdge archive keyring in the
+current directory, verify both signatures before installation.
+
+```bash
+(
+set -e
+for file in agpc-ready.sh agpc-ready.source.json; do
+  curl -fsSL "https://motebus.github.io/download/$file" -o "$file"
+  curl -fsSL "https://motebus.github.io/download/$file.asc" -o "$file.asc"
+  gpgv --keyring ./medge-archive-keyring.gpg "$file.asc" "$file"
+done
+python3 - <<'PY'
+import hashlib, json, pathlib
+source = json.loads(pathlib.Path("agpc-ready.source.json").read_text())
+if (source["repository"] != "motebus/download" or source["profile"] != "standard"
+        or source["asset"] != "agpc.sh"
+        or source["sha256"] != hashlib.sha256(pathlib.Path("agpc-ready.sh").read_bytes()).hexdigest()):
+    raise SystemExit("Ready source mismatch")
+PY
+sudo bash ./agpc-ready.sh
+)
+```
+
+The signed receipt retains the producer's original asset name. The original
+name can also appear in help output. Use the Ready filename for installation.
 
 Mesh/Core:
 
@@ -236,7 +267,7 @@ ARM64 remains the earlier manifest-dependent preview at
 ## Native-only boundary
 
 AGPC is 100% native. The supported Linux path installs signed Debian packages
-with `agpc.sh` or `agpc-all.sh`; Full Windows native integration remains incomplete; the outbound-access preview is available above.
+with `agpc-ready.sh` or `agpc-all.sh`. Full Windows native integration remains incomplete. The outbound-access preview is available above.
 There is no Docker, Podman, `ag-net`, WSL fallback or container runtime in the
 AGPC product. OCI images are reserved for cloud or server deployments outside
 AGPC. For Apple Silicon, see the [controller preview installer](AGPC-MAC.md).
@@ -285,14 +316,13 @@ Pages workflows share one deployment concurrency group. The APT publisher also
 applies the native files last so later APT publication cannot reclaim these URLs.
 
 The root `agpc.sh` and `agpc.source.json` in this Git tree remain immutable Debian
-build inputs used by the existing APT verifier; they are replaced in the Pages
-artifact by the native publisher. Native source is taken from the reviewed
+build inputs used by the existing APT verifier. Use the signed Ready download for native installation. Native source is taken from the reviewed
 release, not from these historical build inputs. Debian package bytes, indexes,
 release assets and `agent-sphere-apps.sh` remain unchanged by native publication.
 See [historical Debian documentation](AGPC-DEBIAN.md) for the separate edition.
 The requested native entrypoints never invoke the Debian or WSL installers.
 
-Codex CLI is not downloaded, installed or updated by `agpc.sh`. Existing Codex
+Codex CLI is not downloaded, installed or updated by `agpc-ready.sh`. Existing Codex
 files and links are preserved, including installations from earlier previews.
 The optional Codex diagnostic requires a separately provided binary.
 
