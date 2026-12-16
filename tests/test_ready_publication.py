@@ -10,6 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import publish_agpc_full as pub
 import publish_native as native
+import publish_agpc_apt as promotion
+import agpc_profiles
 
 
 class ReadyTest(unittest.TestCase):
@@ -52,6 +54,112 @@ class ReadyTest(unittest.TestCase):
 
     def export(self):
         pub.prepare_ready(self.root, self.input, self.site, self.dist)
+
+    def prepare_overlay(self):
+        self.site.mkdir()
+        self.evidence = self.root / "promotion.json"
+        for name in pub.READY:
+            data = (self.input / name).read_bytes()
+            (self.root / name).write_bytes(data)
+            (self.site / name).write_bytes(data)
+        for name in ("legacy/v0.3.0-43/agpc.sh", "pool/main/a/a.deb", "agpc-ready-win.exe",
+                     "agpc-ready-mac.sh", "dists/stable/InRelease"):
+            path = self.site / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"preserved")
+        self.inputs = {name: (self.root / name).read_bytes() for name in pub.STANDARD}
+        self.inputs["agpc-mesh.sh"] = self.inputs["agpc.sh"]
+
+        def sign(root, private, names):
+            self.assertNotEqual(private, self.site)
+            for name in names:
+                (private / (name + ".asc")).write_bytes(b"fixture")
+
+        def build(root):
+            return {}, {"version": "fixture", "linux_backend_sha256": "a"*64}, {
+                name: b"preview" for name in native.NATIVE_FILES}
+
+        self.mock(native, "assemble_private", side_effect=build)
+        self.mock(native, "sign_files", side_effect=sign)
+        self.mock(agpc_profiles, "activated_files", return_value=({}, self.inputs))
+        self.mock(agpc_profiles, "index_html", return_value=b'<a href="agpc-ready.sh">Ready</a>')
+
+    def mock(self, obj, name, **kwargs):
+        context = patch.object(obj, name, **kwargs)
+        self.addCleanup(context.stop)
+        return context.start()
+
+    def test_native_overlay_repeat_and_signed_inventory(self):
+        self.prepare_overlay()
+        before = native.snapshot(self.site)
+        for attempt in range(2):
+            native.overlay(self.root, self.site, self.evidence)
+            after = native.snapshot(self.site)
+            self.assertTrue(pub.READY.keys().isdisjoint(after))
+            evidence = json.loads(self.evidence.read_text())
+            self.assertTrue(pub.READY.keys().isdisjoint(evidence["published_sha256"]))
+            for old, new in pub.READY.items():
+                self.assertEqual(after[new], before[old])
+                self.assertEqual(after[new], evidence["published_sha256"][new])
+                self.assertEqual(before[old], native.file_digest(self.root / old))
+            for path in before.keys() - pub.READY.keys():
+                self.assertEqual(before[path], after[path])
+            self.assertEqual(after["agpc-mesh.sh"], after["agpc-ready.sh"])
+            pub.verify_standard_inventory(self.root, self.site, after)
+            if attempt:
+                self.assertEqual(evidence["changed_paths"], [])
+            else:
+                self.assertEqual(set(evidence["retired_paths"]), set(pub.READY))
+        self.assertTrue({*pub.STANDARD, "agpc-native-SHA256SUMS"} <=
+                        {call.args[2] for call in self.verify.call_args_list})
+
+    def test_native_overlay_refuses_preview_or_drift_before_public_copy(self):
+        self.prepare_overlay()
+        before = native.snapshot(self.site)
+        self.inputs["agpc.sh"] += b"# changed"
+        with self.assertRaisesRegex(ValueError, "approved producer"):
+            native.overlay(self.root, self.site, self.evidence)
+        (self.root / "agpc.source.json").write_text('{"schema":"agpc-installer-source/v2"}')
+        with self.assertRaisesRegex(ValueError, "reviewed Standard"):
+            native.overlay(self.root, self.site, self.evidence)
+        self.assertEqual(before, native.snapshot(self.site))
+        self.assertFalse(self.evidence.exists())
+
+    def test_apt_promotion_uses_ready_and_preserves_pool(self):
+        self.prepare_overlay()
+        apt = promotion.apt
+        for folder in (self.root, self.site):
+            (folder / "medge-archive-keyring.gpg").write_bytes(b"fixture")
+        (self.root / apt.AGENT_COMPUTER_OVERLAY_FILE).write_bytes(b"{}")
+        config = {"schema": "agent-computer-apt-overlay/v13",
+                  "release": {"tag": "fixture", "source_commit": "a"*40}}
+        self.mock(apt, "load_agent_computer_overlay", return_value=config)
+        self.mock(apt, "overlay_packages", return_value=[])
+        for name in ("download_agent_computer_overlay", "validate_agent_computer_overlay"):
+            self.mock(apt, name)
+        for name in ("index", "sign", "run"):
+            self.mock(promotion, name)
+        for name in ("restore_current", "current_pages"):
+            self.mock(native, name, return_value="base")
+        self.mock(agpc_profiles, "profile_files", return_value=set(self.inputs))
+        promotion.promote(self.root, self.site, self.evidence)
+        after = native.snapshot(self.site)
+        self.assertTrue(pub.READY.keys().isdisjoint(after))
+        result = json.loads(self.evidence.read_text())
+        self.assertEqual(result["unchanged_existing_pool_files"], 1)
+        self.assertEqual(result["profile_sha256"], {name: after[name] for name in
+                         ("agpc-ready.sh", "agpc-ready.source.json", "agpc-mesh.sh")})
+
+    def test_existing_workflows_consume_ready_after_private_signing(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        for name in ("native-pages", "agpc-profiles", "agpc-v58-runtime"):
+            workflow = (workflows / ("publish-" + name + ".yml")).read_text()
+            self.assertIn("apt-site/agpc-ready.sh", workflow)
+            self.assertNotIn("apt-site/agpc.sh", workflow)
+        self.assertIn("root / 'agpc.sh'", workflow)
+        check = workflow.split("for name in agpc.sh ", 1)[1].split("; do", 1)[0]
+        self.assertTrue(pub.READY.keys() <= {"agpc.sh", *check.split()})
+        self.assertLess(workflow.index(check), workflow.index("actions/upload-artifact"))
 
     def test_offline_cli_and_repeat_without_legacy(self):
         before = native.snapshot(self.input)

@@ -15,6 +15,7 @@ import agpc_profiles
 import publish_apt as apt
 import publish_component
 import publish_native as native
+import publish_agpc_full as publication
 import validate_agent_sphere_apt as solver
 import test_agpc_native_publication_v8 as publication_tests
 
@@ -166,12 +167,19 @@ class MeshEntryTests(unittest.TestCase):
         self.assertIn('agpc-all.sh', html)
         self.assertEqual(agpc_profiles.index_html(BASELINE), (BASELINE / 'scripts/native-index.html').read_bytes())
 
-    def test_native_promotion_removes_only_the_obsolete_current_alias(self):
+    def test_native_promotion_retires_current_aliases_and_preserves_history(self):
         (self.root / 'scripts').mkdir()
-        (self.root / 'scripts/native-index.html').write_text('agpc-core.sh')
+        shutil.copy2(ROOT / 'scripts/native-index.html', self.root / 'scripts/native-index.html')
+        pin = dict(schema='agpc-core-profile.publication-inputs/v1', source_project=1341,
+                   source_ref='main', source_commit='c' * 40, installer_tag='v9.9.9-100',
+                   assets={name: {'sha256': apt.sha256(self.root / name),
+                                  'bytes': (self.root / name).stat().st_size}
+                           for name in publication.STANDARD})
+        (self.root / 'scripts/agpc-core-profile-publication.json').write_text(json.dumps(pin))
         (self.root / apt.AGENT_COMPUTER_OVERLAY_FILE).write_text(json.dumps(config_fixture()))
         site = self.root / 'site'; site.mkdir()
         old = set(apt.AGENT_CORE_INSTALLER_FILES) | {name + '.asc' for name in apt.AGENT_CORE_INSTALLER_FILES}
+        old.update(publication.READY)
         for name in old: (site / name).write_bytes(b'old current')
         historical = site / 'legacy/v0.3.0-96/agpc-core.sh'
         historical.parent.mkdir(parents=True); historical.write_bytes(b'old signed release')
@@ -181,14 +189,15 @@ class MeshEntryTests(unittest.TestCase):
                     ('agpc.sh', 'agpc.source.json', 'agpc-mesh.sh', 'agpc-mesh.source.json')}
         def sign(root, target, names):
             for name in names: (target / (name + '.asc')).write_bytes(b'fixture signature')
-        with patch.object(native, 'assemble', return_value=({}, {'version': 'fixture', 'linux_backend_sha256': 'a' * 64}, files)), \
+        with patch.object(native, 'assemble_private', return_value=({}, {'version': 'fixture', 'linux_backend_sha256': 'a' * 64}, files)), \
              patch.object(agpc_profiles, 'activated_files', return_value=({'core': {}}, profiles)), \
+             patch.object(publication, 'verify_signature'), \
              patch.object(native, 'sign_files', side_effect=sign):
             native.overlay(self.root, site, self.root / 'evidence.json')
         self.assertTrue(all(not (site / name).exists() for name in old))
         self.assertEqual(historical.read_bytes(), b'old signed release')
         self.assertEqual((site / 'unrelated.txt').read_bytes(), b'preserved')
-        self.assertEqual((site / 'agpc-mesh.sh').read_bytes(), (site / 'agpc.sh').read_bytes())
+        self.assertEqual((site / 'agpc-mesh.sh').read_bytes(), (site / 'agpc-ready.sh').read_bytes())
         self.assertTrue((site / 'agpc-mesh.sh.asc').is_file())
 
     def test_mesh_receipt_must_share_all_other_source_coordinates(self):

@@ -25,7 +25,6 @@ def verify_signature(keyring, site, name):
 
 
 def ready_platform_aliases(site, keyring, before):
-    verify_signature(keyring, site, "agpc-native-SHA256SUMS")
     verify_signature(keyring, site, "agpc-mac.sh")
     checksums = (site / "agpc-native-SHA256SUMS").read_text().splitlines()
     native.require(
@@ -183,17 +182,23 @@ def verify_ready(root, site, inventory, *, standard=False):
     }, "Ready source binding mismatch")
 
 
+def verify_standard_inventory(root, site, inventory, *, standard=False):
+    verify_signature(root / "medge-archive-keyring.gpg", site, "agpc-native-SHA256SUMS")
+    sums = (site / "agpc-native-SHA256SUMS").read_text().splitlines()
+    for name in STANDARD:
+        expected = inventory[name if standard else READY[name]]
+        native.require([line for line in sums if line.endswith("  " + name)]
+                       == [f"{expected}  {name}"], "Ready differs from signed native inventory")
+
+
 def stage_ready(root, site):
     """The restored site must already contain the approved Ready quartet."""
     before = native.snapshot(site)
     verify_ready(root, site, before)
+    verify_standard_inventory(root, site, before)
     aliases = ready_platform_aliases(site, root / "medge-archive-keyring.gpg", before)
     native.require(all(before.get(alias) == before[original] for alias, original in aliases.items()),
                    "platform aliases must already match the signed site")
-    sums = (site / "agpc-native-SHA256SUMS").read_text().splitlines()
-    for name in STANDARD:
-        native.require(f"{before[READY[name]]}  {name}" in sums,
-                       "Ready differs from signed native inventory")
     # Never remove a different, partially staged or unrecognised installer.
     if not before.keys().isdisjoint(READY):
         verify_ready(root, site, before, standard=True)

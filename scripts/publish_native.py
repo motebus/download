@@ -250,7 +250,8 @@ def windows_host_preview(pin):
     return validate_windows_executable(executable, pin["sha256"], 0x8664), manifest
 
 
-def assemble(root):
+def assemble_private(root):
+    """Original manifest names for signing and isolated native acceptance only."""
     pins = json.loads((root / "scripts/native-pages.json").read_text())
     require(pins["schema"] == "agpc.native-pages-inputs/v1" and pins["repository"] == REPOSITORY, "unapproved native Pages source")
     manifest_bytes = fetch_release(pins["tag"], "MANIFEST.json", pins["manifest_sha256"])
@@ -296,14 +297,15 @@ def sign_files(root, site, names=NATIVE_FILES):
                         str(site / (name + ".asc")), str(site / name)], check=True)
 
 
-def overlay(root, site, evidence_path, base=None):
+def _stage_signed(root, site, evidence_path=None, *, profile_site=None):
+    """Build private signing inputs. Resolve cohort checks against the actual APT site."""
     before = snapshot(site)
-    pins, record, files = assemble(root)
+    pins, record, files = assemble_private(root)
     import agpc_profiles
     names = NATIVE_FILES
     changed = CHANGED_PATHS - RETIRED_PROFILE_FILES
     if agpc_profiles.enabled(root):
-        profiles, profile_files = agpc_profiles.activated_files(root, site)
+        profiles, profile_files = agpc_profiles.activated_files(root, profile_site or site)
         files.update(profile_files)
         record = {**record, "schema": "agpc.native-pages/v2", "linux_profiles": profiles}
         record["legacy_preview_backend_sha256"] = record.pop("linux_backend_sha256")
@@ -336,13 +338,54 @@ def overlay(root, site, evidence_path, base=None):
         sign_files(root, site, names)
     after = snapshot(site)
     verify_preservation(before, after, changed)
+    if evidence_path is not None:
+        write_evidence(evidence_path, None, record, before, after, changed)
+    return record, retired
+
+
+def write_evidence(evidence_path, base, record, before, after, changed):
     result = {"schema": "agpc.native-pages-evidence/v1", "base": base,
               "native": record, "changed_paths": sorted(k for k in after if before.get(k) != after[k]),
+              "retired_paths": sorted(before.keys() - after.keys()),
               "preserved_files": len(set(before) - changed),
               "preserved_inventory_sha256": digest(json.dumps({k: v for k, v in before.items() if k not in changed}, sort_keys=True).encode()),
               "published_sha256": {name: after[name] for name in sorted(changed) if name in after}}
     evidence_path.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps({"native": record["version"], "preserved_files": result["preserved_files"], "changed_paths": result["changed_paths"]}, indent=2))
+
+
+def overlay(root, site, evidence_path, base=None):
+    """Project the signed Standard pair to Ready before returning a Pages tree."""
+    from publish_agpc_full import READY, verify_ready, verify_standard_inventory
+    # Do not stage a legacy preview over an approved Ready installation.
+    source = json.loads((root / "agpc.source.json").read_text())
+    require(source.get("schema") == "agpc-installer-source/v4",
+            "a reviewed Standard producer is required for Ready publication")
+    before = snapshot(site)
+    with tempfile.TemporaryDirectory(prefix="native-signed-") as tmp:
+        private = Path(tmp) / "signed"
+        private.mkdir()
+        record, retired = _stage_signed(root, private, profile_site=site)
+        signed = snapshot(private)
+        verify_ready(root, private, signed, standard=True)
+        verify_standard_inventory(root, private, signed, standard=True)
+        require(signed.keys().isdisjoint(READY.values()), "conflicting Ready producer")
+        html = (private / "index.html").read_bytes()
+        require(b"agpc-ready.sh" in html and b"agpc.sh" not in html
+                and b"agpc.source.json" not in html, "unexpected Linux entrypoint")
+        published = {READY.get(name, name): sha for name, sha in signed.items()}
+        for name in signed:
+            shutil.copy2(private / name, site / READY.get(name, name))
+        retired = retired | set(READY)
+        for name in retired:
+            (site / name).unlink(missing_ok=True)
+    after = snapshot(site)
+    require(after.keys().isdisjoint(retired)
+            and all(after.get(name) == sha for name, sha in published.items()),
+            "Ready projection differs from signed inputs")
+    changed = set(published) | retired
+    verify_preservation(before, after, changed)
+    write_evidence(evidence_path, base, record, before, after, changed)
 
 
 def inventory_file(site, name):
