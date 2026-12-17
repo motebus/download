@@ -29,6 +29,7 @@ default_upstreams='r1.ypcloud.com;r2.ypcloud.com;r3.ypcloud.com'
 usage() {
     cat <<'EOF'
 Usage: bash agpc-ready-mac.sh [--plan | --verify | --help]
+       bash agpc-ready-mac.sh [--check-ssh-listener | --check-native-ssh | --check-mote-ssh]
        bash agpc-ready-mac.sh --install-ssh
        bash agpc-ready-mac.sh --install [--upstreams 'HOST1;HOST2']
        bash agpc-ready-mac.sh --install --utm-app /path/to/UTM.app --vm-id UUID
@@ -36,9 +37,19 @@ Usage: bash agpc-ready-mac.sh [--plan | --verify | --help]
            --guest-ssh-dir DIRECTORY [--upstreams 'HOST1;HOST2']
   --plan       Print requirements. Default.
   --verify     Verify the controller and signed native proxy and guest installer.
-  --install    Configure the Linux amd64 Sphere guest to start at login and
+  --check-ssh-listener  Check the Mac SSH listener only. Do not log in.
+  --check-native-ssh  Check Remote Login and an authorized local SSH session only.
+  --check-mote-ssh    After registration and approval, test local.mote separately.
+  --install    Try native SSH first. Configure the Sphere guest at login and
                install the native B-channel proxy and per-user ssh NAME.ultra.
+               SSH warnings do not block other components or uChat preflight.
+               Exit 75 at uChat if its prerequisites are missing. No SSH rollback.
   --install-ssh  Configure ssh NAME.ultra for this user on an existing Mac Ready installation.
+
+The SSH checks compare the remote UID and login name with the invoking user.
+Native SSH uses the current user, an existing trusted host key and batch login
+to 127.0.0.1:22. It never enables Remote Login. Ask an administrator to review
+unavailable SSH separately. The client-only --install-ssh does not test login.
 
 Without --vm-id, the installer provisions an Ubuntu amd64 VM in UTM and
 installs the pinned UTM release if needed. If --upstreams is omitted,
@@ -376,12 +387,15 @@ case "$mode" in
     --plan)
         printf 'Apple Silicon controller %s\nSource: %s/%s\nDestination: ~/.local/bin/agpc\n' \
             "$version" "$release_url" "$archive"
+        printf '%s\n' 'First: native Remote Login listener, then strict authenticated SSH on 127.0.0.1:22. Warn and continue if unconfirmed.'
+        printf '%s\n' 'Separate: --check-mote-ssh requires a working proxy and approved local.mote registration.'
         printf '%s\n' 'Startup: Linux amd64 mbStack and DC in UTM at Mac login; native B-channel proxy at system boot.'
         printf '%s\n' 'SSH: ssh NAME.ultra tries NAME.local:22, then uses NAME.mote if LAN is unreachable.'
+        printf '%s\n' 'Then: inspect the native uChat owner independently. No service changes at this stage.'
         printf 'Default Sphere upstreams: %s\n' "$default_upstreams"
         exit 0
         ;;
-    --verify|--install|--install-ssh|--install-proxy-startup) ;;
+    --verify|--install|--install-ssh|--install-proxy-startup|--check-ssh-listener|--check-native-ssh|--check-mote-ssh) ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -400,6 +414,183 @@ proxy_member_hash() {
 
 proxy_members=(mote-proxy-b mote-ssh ssh-proxy com.agpc.mote-proxy.b.plist)
 proxy_runtime=/private/var/db/agpc-mote-proxy
+
+verify_existing_proxy_member() {
+    local name=$1 target=$2 actual
+    actual=$(/usr/bin/shasum -a 256 "$target")
+    case "$name:${actual%% *}" in
+        mote-proxy-b:566392f312163ae3eeb2d1e4962c62c11a1b889b0db40a2305666bf9bf7e3ccb|mote-ssh:68b91d861bb5f3be815f483f1b81668008d443afe99faaa0825d180994aded46|ssh-proxy:e691439dfa5b8bdc46c7ad5d0cb1fc188c5569e12e7cda46a014a4fec1f08b3c)
+            # Preserve the corresponding reboot-tested M4 preview build.
+            /usr/bin/codesign --verify --strict "$target"
+            ;;
+        *) verify_sha "$target" "$(proxy_member_hash "$name")" "$target" ;;
+    esac
+}
+
+# This installer never changes Remote Login or its access list. On macOS
+# launchd can own the listening socket while sshd itself is not running.
+ssh_stop() {
+    printf 'receipt stage=native-ssh phase=%s result=blocked reason=%s exit=%s mote_login=not_run\n' \
+        "$ssh_phase" "$2" "$1" >&2
+    exit "$1"
+}
+
+ssh_phase=diagnostic
+require_native_listener() {
+    printf '%s\n' 'stage=native-ssh endpoint=127.0.0.1:22'
+    if ! /bin/launchctl print system/com.openssh.sshd 2>/dev/null |
+         /usr/bin/grep -E '^[[:space:]]*path = /System/Library/LaunchDaemons/ssh[.]plist$' >/dev/null; then
+        printf '%s\n' \
+            'native_listener=unconfirmed native_login=not_run mote_login=not_run' \
+            'WAIT_ADMIN: Ask the administrator to review System Settings > General > Sharing > Remote Login.' \
+            'Keep the existing access list, firewall and authentication policy. Retry only after approval.' >&2
+        ssh_stop 77 remote_login_unconfirmed
+    fi
+    # Probe the Mac itself, never the guest, a LAN peer or an .ultra route.
+    # A TCP connection alone is insufficient. Discard all banner text.
+    if ! /usr/bin/perl -MIO::Socket::INET -e '
+        $SIG{ALRM} = sub { exit 1 }; alarm 6;
+        my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 22,
+                                      Proto => "tcp", Timeout => 4) or exit 1;
+        my $line = "";
+        while (length($line) < 255) {
+            sysread($s, my $c, 1) == 1 or exit 1;
+            $line .= $c;
+            last if $c eq "\n";
+        }
+        exit($line =~ /\ASSH-2\.0-[!-~]+(?: [ -~]*)?\r?\n\z/ ? 0 : 1);
+    '; then
+        printf '%s\n' 'native_listener=failed native_login=not_run mote_login=not_run' \
+            'No SSH-2 listener confirmed on Mac loopback. Have the administrator check Remote Login.' >&2
+        ssh_stop 69 no_ssh_banner
+    fi
+    printf '%s\n' 'native_listener=verified'
+}
+
+require_native_ssh() {
+    local login uid answer
+    require_native_listener
+    uid=$(/usr/bin/id -u) || ssh_stop 77 local_identity
+    login=$(/usr/bin/id -un) || ssh_stop 77 local_identity
+    [[ "$uid" =~ ^[1-9][0-9]*$ && -n "$login" ]] || ssh_stop 77 local_identity
+    # Require a new authenticated session under existing trust. Never prompt,
+    # enroll keys, forward credentials or reuse/close a user's control socket.
+    if ! answer=$(/usr/bin/ssh -nT -S none -p 22 -l "$login" \
+          -o HostName=127.0.0.1 -o ProxyCommand=none -o CanonicalizeHostname=no \
+          -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
+          -o ControlMaster=no -o ControlPersist=no -o PermitLocalCommand=no \
+          -o AddKeysToAgent=no -o VerifyHostKeyDNS=no \
+          -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes \
+          -o ConnectionAttempts=1 -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 \
+          127.0.0.1 '/usr/bin/id -u && /usr/bin/id -un') || [[ "$answer" != "$uid"$'\n'"$login" ]]; then
+        printf '%s\n' 'native_login=unconfirmed mote_login=not_run' \
+            'WAIT_AUTHORIZED_LOGIN: Strict SSH to this Mac must return the current UID and login name.' \
+            'Have the administrator review existing authorization and host trust. Retry SSH separately with --check-native-ssh.' >&2
+        ssh_stop 77 login_or_identity
+    fi
+    printf 'receipt stage=native-ssh phase=%s native_login=verified scope=loopback mote_login=not_run target_uid=%s account_match=yes\n' \
+        "$ssh_phase" "$uid"
+}
+
+# The native controller owns service setup. Inspect only its existing uchatd
+# declaration and matching job. Never run a configuration-supplied command.
+uchat_owner_program() {
+    /usr/bin/perl -MJSON::PP -MFcntl=O_RDONLY,O_NOFOLLOW -e '
+        use strict;
+        use warnings;
+        sysopen(my $fh, $ARGV[0], O_RDONLY|O_NOFOLLOW) or exit 1;
+        my @s = stat($fh);
+        exit 1 unless @s && -f $fh && $s[4] == $< && !($s[2] & 0077) && $s[7] <= 65536;
+        my $bytes = "";
+        my $n = read($fh, $bytes, 65537);
+        exit 1 unless defined($n) && $n == $s[7] && $n > 0;
+        my $config = eval { decode_json($bytes) };
+        exit 1 unless ref($config) eq "HASH" && $config->{schema} eq "agpc.mac/v1"
+            && ref($config->{services}) eq "ARRAY";
+        my @jobs = grep { ref($_) eq "HASH" && ($_->{id} // "") eq "uchatd" } @{$config->{services}};
+        exit 2 unless @jobs;
+        exit 1 unless @jobs == 1;
+        my $program = $jobs[0]->{program} // "";
+        exit 1 unless !ref($program) && $program =~ m{\A/} && $program !~ /[\x00-\x1f\x7f]/;
+        my @p = lstat($program);
+        exit 3 unless @p && -f _ && -x $program && !($p[2] & 0022)
+            && ($p[4] == 0 || $p[4] == $<);
+        print $program;
+    ' "$1" 2>/dev/null
+}
+
+uchat_stop() {
+    printf 'receipt stage=uchat result=blocked reason=%s exit=75 native_login=%s ssh_rollback=none mote_login=not_run\n' "$1" "$native_login" >&2
+    printf '%s\n' 'STOP at uChat. Review the native uchatd owner configuration and LaunchAgent.' \
+        'Keep Remote Login unchanged. Use --check-native-ssh for an independent maintenance check.' >&2
+    exit 75
+}
+
+check_uchat_owner() {
+    local cfg="$HOME/Library/Application Support/AGPC/agpc.json"
+    local label=com.ypcloud.agpc.uchatd program job
+    printf 'stage=uchat action=owner-preflight native_login=%s\n' "$native_login"
+    [[ -f "$cfg" && -O "$cfg" && ! -L "$cfg" ]] || uchat_stop config_unavailable
+    if program=$(uchat_owner_program "$cfg"); then
+        [[ -n "$program" ]] || uchat_stop owner_program
+    else
+        case $? in
+            2) uchat_stop owner_missing ;;
+            3) uchat_stop owner_program ;;
+            *) uchat_stop config_invalid ;;
+        esac
+    fi
+    /usr/bin/file -b "$program" 2>/dev/null | /usr/bin/grep -E 'Mach-O 64-bit executable arm64' >/dev/null ||
+        uchat_stop owner_architecture
+    /usr/bin/codesign --verify --strict "$program" >/dev/null 2>&1 || uchat_stop owner_signature
+    job=$(/bin/launchctl print "$domain/$label" 2>/dev/null) || uchat_stop job_unavailable
+    # Match entire fields, without emitting arguments or environment values.
+    /usr/bin/grep -Eq '^[[:space:]]*state = running$' <<< "$job" || uchat_stop job_inactive
+    /usr/bin/grep -Eq '^[[:space:]]*pid = [1-9][0-9]*$' <<< "$job" || uchat_stop job_inactive
+    /usr/bin/sed 's/^[[:space:]]*//' <<< "$job" | /usr/bin/grep -Fx "program = $program" >/dev/null ||
+        uchat_stop job_mismatch
+    printf '%s\n' 'receipt stage=uchat result=owner_preflight_passed protocol=not_run mote_login=not_run'
+}
+
+proxy_running() {
+    [[ -S "$proxy_runtime/run/ssh.sock" ]] &&
+        /bin/launchctl print "system/$proxy_label" 2>/dev/null |
+        /usr/bin/grep '^[[:space:]]*state = running$' >/dev/null
+}
+
+# Only an explicit post-install check may use the B-channel. Reuse the
+# published, strict MoteC resolver and authenticated SSH client for local.mote.
+check_mote_ssh() {
+    local name path actual pub key record login uid result
+    printf '%s\n' 'stage=mote-ssh target=local.mote'
+    proxy_running || fail 'mote_login=not_run: proxy service or socket unavailable.'
+    for name in mote-ssh ssh-proxy; do
+        path="$proxy_prefix/bin/$name"
+        [[ -f "$path" && ! -L "$path" && -x "$path" &&
+            $(/usr/bin/stat -f '%u:%OLp' "$path") == 0:755 ]] ||
+            fail 'mote_login=not_run: untrusted proxy client.'
+        verify_existing_proxy_member "$name" "$path"
+    done
+    pub=/etc/ssh/ssh_host_ed25519_key.pub
+    [[ -f "$pub" && ! -L "$pub" && $(/usr/bin/stat -f '%u:%OLp' "$pub") == 0:644 ]] ||
+        fail 'mote_login=not_run: review the existing Mac ED25519 public host key.'
+    key=$(/usr/bin/awk 'NR==1 && $1=="ssh-ed25519" && NF>=2 {print $2}' "$pub")
+    [[ -n "$key" ]] || fail 'mote_login=not_run: missing public host key.'
+    record=$("$proxy_prefix/bin/mote-ssh" --known-hosts local.mote 22) ||
+        fail 'mote_login=not_run: fresh MoteC registration lookup failed.'
+    [[ "$record" == "local.mote ssh-ed25519 $key" ]] ||
+        fail 'mote_login=not_run: registered key differs from this Mac.'
+    uid=$(/usr/bin/id -u)
+    login=$(/usr/bin/id -un)
+    result=$("$proxy_prefix/bin/mote-ssh" -l "$login" local.mote -- '/usr/bin/id -u && /usr/bin/id -un' </dev/null) ||
+        fail 'mote_login=failed: no authenticated B-channel command.'
+    [[ "$result" == "$uid"$'\n'"$login" ]] || fail 'mote_login=failed: unexpected UID or login name.'
+    local after
+    after=$("$proxy_prefix/bin/mote-ssh" --known-hosts local.mote 22) &&
+        [[ "$after" == "$record" ]] ||
+        fail 'mote_login=unconfirmed: MoteC binding changed during verification.'
+    printf '%s\n' 'mote_login=verified scope=local.mote'
+}
 
 # Keep the installer self-contained on a stock Mac. The route fragment holds
 # canonical names only. OpenSSH probes again on every connection.
@@ -592,17 +783,15 @@ if [[ "$mode" == --install-proxy-startup ]]; then
         fi
         check_entry "$target" "root:wheel:$perms" file
         if [[ -e "$target" ]]; then
-            actual=$(/usr/bin/shasum -a 256 "$target")
-            case "$name:${actual%% *}" in
-                mote-proxy-b:566392f312163ae3eeb2d1e4962c62c11a1b889b0db40a2305666bf9bf7e3ccb|mote-ssh:68b91d861bb5f3be815f483f1b81668008d443afe99faaa0825d180994aded46|ssh-proxy:e691439dfa5b8bdc46c7ad5d0cb1fc188c5569e12e7cda46a014a4fec1f08b3c)
-                    # Preserve the corresponding reboot-tested M4 preview build.
-                    /usr/bin/codesign --verify --strict "$target"
-                    ;;
-                *) verify_sha "$target" "$(proxy_member_hash "$name")" "$target" ;;
-            esac
+            verify_existing_proxy_member "$name" "$target"
         fi
     done
 
+    # Never boot out a live B-channel job. Check again before bootstrap.
+    if loaded=$(/bin/launchctl print "system/$proxy_label" 2>/dev/null); then
+        [[ "$loaded" == *"path = /Library/LaunchDaemons/$proxy_label.plist"* ]] ||
+            fail "Live proxy job left running. Review migration during a maintenance window: $proxy_label"
+    fi
     account=mote-proxy
     if /usr/bin/dscl . -read "/Users/$account" >/dev/null 2>&1 &&
        ! /usr/bin/dscl . -read "/Groups/$account" >/dev/null 2>&1; then
@@ -667,15 +856,8 @@ if [[ "$mode" == --install-proxy-startup ]]; then
     fi
     /bin/launchctl enable "system/$proxy_label"
     if loaded=$(/bin/launchctl print "system/$proxy_label" 2>/dev/null); then
-        if [[ "$loaded" != *"path = $daemon"* ]]; then
-            [[ "$loaded" == *"path = $proxy_plist"* ]] ||
-                fail "Existing loaded job requires review: $proxy_label"
-            /bin/launchctl bootout "system/$proxy_label"
-            if ! /bin/launchctl bootstrap system "$daemon"; then
-                /bin/launchctl bootstrap system "$proxy_plist"
-                fail "Could not load the persistent LaunchDaemon: $daemon"
-            fi
-        fi
+        [[ "$loaded" == *"path = $daemon"* ]] ||
+            fail "Live proxy job left running. Review migration during a maintenance window: $proxy_label"
     else
         /bin/launchctl bootstrap system "$daemon"
     fi
@@ -687,8 +869,6 @@ fi
 [[ $(/usr/bin/id -u) -ne 0 ]] || fail 'Run without sudo.'
 if [[ "$mode" == --install ]]; then
     [[ ${HOME:-} == /* ]] || fail 'A Mac login home is required.'
-    domain="gui/$(/usr/bin/id -u)"
-    /bin/launchctl print "$domain" >/dev/null || fail 'Log in to the Mac desktop before installing startup.'
     if [[ -n "$utm_app" ]]; then
         [[ "$utm_app" == /* && -d "$utm_app" ]] || fail 'Specify an installed UTM.app by absolute path.'
     fi
@@ -703,6 +883,32 @@ if [[ "$mode" == --install ]]; then
         upstreams=${upstreams:-$default_upstreams}
     fi
 fi
+
+# Finish local argument and platform validation first. No GUI, downloads,
+# installer payload or privileged change is needed to diagnose native SSH.
+case "$mode" in
+    --check-ssh-listener)
+        require_native_listener
+        printf '%s\n' 'native_login=not_run mote_login=not_run'
+        exit 0
+        ;;
+    --check-native-ssh) require_native_ssh; exit 0 ;;
+    --check-mote-ssh) check_mote_ssh; exit 0 ;;
+    --install)
+        ssh_phase=initial
+        if ( require_native_ssh ); then
+            native_login=verified
+        else
+            ssh_rc=$?
+            if ((ssh_rc >= 129 && ssh_rc <= 159)); then exit "$ssh_rc"; fi
+            native_login=unconfirmed
+            printf 'WARNING stage=native-ssh exit=%s action=continue retry=--check-native-ssh\n' "$ssh_rc" >&2
+        fi
+        printf '%s\n' 'stage=desktop-session'
+        domain="gui/$(/usr/bin/id -u)"
+        /bin/launchctl print "$domain" >/dev/null || fail 'Log in to the Mac desktop before installing startup.'
+        ;;
+esac
 
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/agpc-mac.XXXXXXXX")
 install_stage=
@@ -928,6 +1134,11 @@ else
     /bin/launchctl kickstart "$domain/$login_label"
 fi
 printf 'Configured %s to start Sphere at macOS login.\n' "$login_label"
+# Keep guest trust checks and route installation fail-fast in their own scope.
+# The parent still checks independent components if this scope fails.
+set +e
+(
+set -e
 if [[ -n "$guest_ssh_dir" ]]; then
     # A pinned host key is required before sending the root guest installer.
     # OpenSSH splits UserKnownHostsFile on whitespace, so use a private copy.
@@ -966,12 +1177,24 @@ printf '%s\n' 'Installing the native B-channel proxy. Enter your Mac administrat
 /usr/bin/sudo /bin/bash "$installer" --install-proxy-startup "$work/$proxy_archive" ||
     fail 'Proxy setup did not finish. Review the error above, then rerun the same install command.'
 for ((i=0; i<90; i++)); do
-    if [[ -S "$proxy_runtime/run/ssh.sock" ]] &&
-       /bin/launchctl print "system/$proxy_label" | /usr/bin/grep '^[[:space:]]*state = running$' >/dev/null; then
+    if proxy_running; then
         install_ultra_ssh
-        printf 'B-channel SSH proxy is running. Open a new login session if your group membership was just added.\n'
+        printf '%s\n' 'proxy=running mote_login=not_run' \
+            'Open a new login session if your group membership was just added.' \
+            'After approved MoteC registration, run --check-mote-ssh to verify local.mote.'
         exit 0
     fi
     /bin/sleep 2
 done
 fail "Startup is configured, but B-channel SSH did not become ready. Check the UTM guest services and $support/sphere-utm-error.log."
+)
+routes_rc=$?
+set -e
+if ((routes_rc >= 129 && routes_rc <= 159)); then exit "$routes_rc"; fi
+if ((routes_rc != 0)); then
+    printf 'WARNING stage=guest-and-ssh-routes exit=%s action=continue mote_login=not_run\n' "$routes_rc" >&2
+fi
+check_uchat_owner
+printf 'receipt stage=install native_login=%s routes_exit=%s uchat=owner_preflight_passed protocol=not_run\n' "$native_login" "$routes_rc"
+# Preserve downstream provisioning errors after all independent checks ran.
+exit "$routes_rc"
