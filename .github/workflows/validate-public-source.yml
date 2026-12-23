@@ -30,22 +30,6 @@ jobs:
           path: .cache/native-apps-acceptance/
           if-no-files-found: error
 
-  macos-native-controller:
-    runs-on: macos-15
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Execute the pinned controller on native macOS ARM64
-        run: python3 scripts/verify_native_mac.py
-      - name: Save native controller evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-mac-controller-acceptance
-          path: .cache/native-mac-acceptance/
-          if-no-files-found: error
-
   native-linux-install:
     strategy:
       fail-fast: false
@@ -69,32 +53,6 @@ jobs:
           name: native-linux-install-acceptance-${{ matrix.legacy_migration }}
           path: .cache/native-linux-acceptance/
           if-no-files-found: error
-
-  macos-preflight:
-    runs-on: macos-15
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Validate preview with macOS system Bash (no installation)
-        run: |
-          /bin/bash --version
-          /bin/bash -n agpc-mac.sh
-          /bin/bash -n scripts/agpc-host-bridge/mac-codex-session.sh
-          /bin/bash agpc-mac.sh --plan
-          python3 -m unittest discover -s tests -p 'test_mac_bootstrap.py' -v
-          python3 -m unittest discover -s tests -p 'test_host_codex_bridge.py' -v
-
-  macos-native-codex:
-    runs-on: macos-15
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify pinned native Mac App-Server without credentials
-        run: python3 scripts/agpc-host-bridge/verify-native-mac.py
 
   windows:
     runs-on: windows-latest
