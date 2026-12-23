@@ -1,0 +1,134 @@
+name: Publish Ready with MoteD 3.6.6-1
+on:
+  workflow_dispatch:
+    inputs:
+      checksums_only:
+        description: Sign the pinned DEB checksums without deploying
+        type: boolean
+        default: true
+      rollback_run:
+        description: Leave empty to promote. To restore, supply the current Ready deployment run ID.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+concurrency:
+  group: medge-apt-pages
+  cancel-in-progress: false
+
+jobs:
+  checksums:
+    if: inputs.checksums_only && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the pinned checksums
+        run: |
+          cp scripts/ready-moted-366/SHA256SUMS .
+          echo "9300479a1b72601af40b69a2c8712500d88a7b74a8d9108279143051061a85d6  SHA256SUMS" | sha256sum -c -
+      - name: Sign only the verified manifest
+        shell: bash
+        env:
+          ARCHIVE_KEY: ${{ secrets.MEDGE_APT_SIGNING_KEY }}
+          ARCHIVE_PASSPHRASE: ${{ secrets.MEDGE_APT_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          signer=AECAA1DCDAF19C7B7FEAF0C082A0E180EDAEA7A0
+          printf '%s' "$ARCHIVE_KEY" | gpg --batch --import
+          unset ARCHIVE_KEY
+          printf '%s\n' "$ARCHIVE_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$signer" --digest-algo SHA256 --armor --detach-sign SHA256SUMS
+          unset ARCHIVE_PASSPHRASE
+          gpg --batch --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS | \
+            awk -v key="$signer" '$2=="VALIDSIG" && $NF==key {n++} END {exit n!=1}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: moted-366-signature
+          path: SHA256SUMS.asc
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    if: inputs.checksums_only == false && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check main and reconstruct the pinned site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_RUN: ${{ inputs.rollback_run }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/motebus/download/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils gnupg
+          python3 scripts/publish_ready_moted.py restore
+      - name: Sign and verify only this installer, receipt and APT metadata
+        if: inputs.rollback_run == ''
+        env:
+          MEDGE_APT_SIGNING_KEY: ${{ secrets.MEDGE_APT_SIGNING_KEY }}
+          MEDGE_APT_SIGNING_PASSPHRASE: ${{ secrets.MEDGE_APT_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s' "$MEDGE_APT_SIGNING_KEY" | gpg --batch --import
+          unset MEDGE_APT_SIGNING_KEY
+          python3 scripts/publish_ready_moted.py sign
+      - name: Resolve the exact pair against the staged signed index
+        if: inputs.rollback_run == ''
+        run: |
+          set -euo pipefail
+          # APT drops privileges. Keep its public inputs outside the runner home.
+          sudo install -m 0644 medge-archive-keyring.gpg /etc/apt/keyrings/ready.gpg
+          sudo install -d -m 0755 /var/lib/ready-index
+          sudo cp -R apt-site/dists /var/lib/ready-index/
+          sudo -u _apt test -r /etc/apt/keyrings/ready.gpg
+          sudo -u _apt test -r /var/lib/ready-index/dists/stable/InRelease
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/ready.gpg] file:/var/lib/ready-index stable main" |
+            sudo tee /etc/apt/sources.list.d/ready.list
+          sudo apt-get update -o Dir::Etc::sourcelist=sources.list.d/ready.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any
+          apt-get --simulate --no-remove --no-install-recommends install agpc-core=0.1.0~core.20261223.1 agpc-mesh=3.0.0-7 moted=3.6.6-1 | tee "$RUNNER_TEMP/plan"
+          if grep -Eq '^Inst (agpc-(view|manager|apps|desktop|console)|agware[^ :]*)(:| )' "$RUNNER_TEMP/plan"; then exit 1; fi
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apt-site
+          retention-days: 30
+          include-hidden-files: true
+
+  deploy:
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the verified Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          timeout: '1800000'
