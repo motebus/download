@@ -61,7 +61,13 @@ jobs:
         if: inputs.rollback_run == ''
         run: |
           set -euo pipefail
-          echo "deb [arch=amd64 signed-by=$PWD/medge-archive-keyring.gpg] file:$PWD/apt-site stable main" |
+          # APT drops privileges. Keep its public inputs outside the runner home.
+          sudo install -m 0644 medge-archive-keyring.gpg /etc/apt/keyrings/ready.gpg
+          sudo install -d -m 0755 /var/lib/ready-index
+          sudo cp -R apt-site/dists /var/lib/ready-index/
+          sudo -u _apt test -r /etc/apt/keyrings/ready.gpg
+          sudo -u _apt test -r /var/lib/ready-index/dists/stable/InRelease
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/ready.gpg] file:/var/lib/ready-index stable main" |
             sudo tee /etc/apt/sources.list.d/ready.list
           sudo apt-get update -o Dir::Etc::sourcelist=sources.list.d/ready.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any
           apt-get --simulate --no-remove --no-install-recommends install agpc-core=0.1.0~core.20261222.1 agpc-mesh=3.0.0-7 | tee "$RUNNER_TEMP/plan"
