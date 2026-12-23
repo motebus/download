@@ -1,0 +1,71 @@
+name: Publish Ready with Codex CLI 0.180.0
+on:
+  workflow_dispatch:
+    inputs:
+      rollback_run:
+        description: Leave empty to promote. To restore, supply the current Ready deployment run ID.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+concurrency:
+  group: medge-apt-pages
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    if: github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check main and reconstruct the pinned site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_RUN: ${{ inputs.rollback_run }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/motebus/download/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
+          python3 scripts/publish_ready_cli.py restore
+      - name: Sign and verify only this installer, receipt
+        if: inputs.rollback_run == ''
+        env:
+          MEDGE_APT_SIGNING_KEY: ${{ secrets.MEDGE_APT_SIGNING_KEY }}
+          MEDGE_APT_SIGNING_PASSPHRASE: ${{ secrets.MEDGE_APT_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s' "$MEDGE_APT_SIGNING_KEY" | gpg --batch --import
+          unset MEDGE_APT_SIGNING_KEY
+          python3 scripts/publish_ready_cli.py sign
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apt-site
+          retention-days: 30
+          include-hidden-files: true
+
+  deploy:
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the verified Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          timeout: '1800000'
