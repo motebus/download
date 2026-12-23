@@ -134,7 +134,7 @@ def main():
     approved = {p['name']: p for p in overlay['release']['packages'] + overlay['release']['retention_packages']}
     key = root / 'medge-archive-keyring.gpg'
     run('gpgv', '--keyring', str(key), str(site / 'dists/stable/InRelease'))
-    for name in ['agent-computer-apt-overlay.json', 'agpc.sh', 'agpc-all.sh']:
+    for name in ['agent-computer-apt-overlay.json', 'agpc-ready.sh', 'agpc-ready.source.json', 'agpc-all.sh']:
         run('gpgv', '--keyring', str(key), str(site / (name+'.asc')), str(site / name))
     before_containers = containers()
     for name in ['agent-sphere', 'agpc-apps', 'agent-apps', 'contextd', 'uchatd']:
@@ -165,7 +165,7 @@ def main():
             # the signed local catalog repair that state before the installer
             # performs its normal transaction simulation.
             run('sudo', 'apt-get', '--fix-broken', '--yes', 'install')
-        entry = 'agpc.sh' if args.profile == 'standard' else 'agpc-all.sh'
+        entry = 'agpc-ready.sh' if args.profile == 'standard' else 'agpc-all.sh'
         try:
             run('sudo', 'bash', str(site / entry), '--yes', '--user', user)
         except subprocess.CalledProcessError:

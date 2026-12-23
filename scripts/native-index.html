@@ -11,12 +11,12 @@
 <p>Choose the standard system or the full system with applications.</p>
 <table>
 <tr><th>Profile</th><th>Download</th><th>Includes</th></tr>
-<tr><td>Standard</td><td><a href="agpc.sh">agpc.sh</a></td><td>Agent Sphere, local Agent Ultra, AGPC Manager, contextd and uchatd</td></tr>
+<tr><td>Ready (Ubuntu)</td><td><a href="agpc-ready.sh">agpc-ready.sh</a></td><td>Agent Sphere, local Agent Ultra, AGPC Manager, contextd and uchatd</td></tr>
 <tr><td>Full</td><td><a href="agpc-all.sh">agpc-all.sh</a></td><td>Standard plus agpc-apps</td></tr>
 </table>
-<h2>Standard installation</h2>
-<pre>curl -fL https://motebus.github.io/download/agpc.sh -o agpc.sh
-sudo bash ./agpc.sh</pre>
+<h2>Ready installation</h2>
+<pre>curl -fL https://motebus.github.io/download/agpc-ready.sh -o agpc-ready.sh
+sudo bash ./agpc-ready.sh</pre>
 <h2>Full installation</h2>
 <pre>curl -fL https://motebus.github.io/download/agpc-all.sh -o agpc-all.sh
 sudo bash ./agpc-all.sh</pre>
@@ -25,7 +25,7 @@ sudo bash ./agpc-all.sh</pre>
 <p><code>contextd</code> runs inside AGPC. CoD Server (<code>codd</code>) remains in the cloud. Full Windows native integration and new S Channel / Agent identity integration remain separate work.</p>
 <h2>Verify downloads</h2>
 <p><a href="agpc-native-SHA256SUMS">SHA-256 checksums</a> · <a href="agpc-native-SHA256SUMS.asc">Checksum signature</a> · <a href="medge-archive-keyring.gpg">Archive public key</a></p>
-<p>Standard: <a href="agpc.sh.asc">signature</a> · <a href="agpc.source.json">source record</a><br>Full: <a href="agpc-all.sh.asc">signature</a> · <a href="agpc-all.source.json">source record</a></p>
+<p>Ready: <a href="agpc-ready.sh.asc">signature</a> · <a href="agpc-ready.source.json">source record</a><br>Full: <a href="agpc-all.sh.asc">signature</a> · <a href="agpc-all.source.json">source record</a></p>
 <p><a href="https://github.com/motebus/download/releases">Versioned releases and historical platform previews</a></p>
 <small>Package installation does not establish application health, device admission or cross-machine handoff readiness.</small>
 <h2>Windows</h2>

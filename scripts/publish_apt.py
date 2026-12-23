@@ -1935,7 +1935,8 @@ def validate_tree(root: Path) -> None:
     profile_record = validate_agent_apps_installer(root)
     if profile_record["schema"] in NATIVE_INSTALLER_SCHEMAS:
         signature_workflow = (root / ".github/workflows/publish-agpc-profiles.yml").read_text(encoding="utf-8")
-        signed_installers = (AGENT_APPS_INSTALLER, AGENT_APPS_INSTALLER_SOURCE, *AGENT_FULL_INSTALLER_FILES)
+        # The native overlay projects private Standard inputs to these signed Pages names.
+        signed_installers = ("agpc-ready.sh", "agpc-ready.source.json", *AGENT_FULL_INSTALLER_FILES)
         if not legacy_installer_aliases(root): signed_installers += AGENT_APPS_PROFILE_FILES
         signed_installers += core_installer_files(profile_record["schema"])
     else:

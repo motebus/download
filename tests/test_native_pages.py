@@ -190,8 +190,8 @@ class NativePagesTests(unittest.TestCase):
             files = {name: b"native" for name in native.NATIVE_FILES}
             def sign(_, target):
                 for name in native.NATIVE_FILES: (target / (name + ".asc")).write_bytes(b"signature")
-            with patch.object(native, "assemble", return_value=({"debian_installer_sha256": native.digest(b"debian")}, {"version": "fixture"}, files)), patch.object(native, "sign_files", side_effect=sign):
-                native.overlay(root, site, root / "evidence.json")
+            with patch.object(native, "assemble_private", return_value=({"debian_installer_sha256": native.digest(b"debian")}, {"version": "fixture"}, files)), patch.object(native, "sign_files", side_effect=sign):
+                native._stage_signed(root, site, root / "evidence.json")
             native.verify_preservation(before, native.snapshot(site))
             self.assertEqual((site / "dists/InRelease").read_bytes(), b"signed index")
             self.assertEqual(json.loads((root / "evidence.json").read_text())["preserved_files"], 2)
