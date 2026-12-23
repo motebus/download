@@ -1,0 +1,48 @@
+name: Sign AGPC Ready 20261222.1 stable record
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stable-record:
+    if: github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the exact approved release record
+        shell: bash
+        env:
+          RECORD_B64: ${{ secrets.AGPC_RC1_RELEASE_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$RECORD_B64" | base64 --decode > "$RUNNER_TEMP/release.json"
+          echo 'ace2164d1abb5f62f51a9cf2564a6db05abb678c205cf6e3ba22db93c5f8111a  release.json' | (cd "$RUNNER_TEMP" && sha256sum -c -)
+      - name: Sign the fixed stable record
+        shell: bash
+        env:
+          ARCHIVE_KEY: ${{ secrets.MEDGE_APT_SIGNING_KEY }}
+          ARCHIVE_PASSPHRASE: ${{ secrets.MEDGE_APT_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          echo 'ace2164d1abb5f62f51a9cf2564a6db05abb678c205cf6e3ba22db93c5f8111a  release.json' | sha256sum -c -
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; python3 -c "import os,shutil;shutil.rmtree(os.environ[\"GNUPGHOME\"]);os.unlink(\"release.json\")"' EXIT
+          signer=AECAA1DCDAF19C7B7FEAF0C082A0E180EDAEA7A0
+          printf '%s' "$ARCHIVE_KEY" | gpg --batch --import
+          unset ARCHIVE_KEY
+          printf '%s\n' "$ARCHIVE_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$signer" --digest-algo SHA256 --armor --detach-sign release.json
+          unset ARCHIVE_PASSPHRASE
+          gpg --batch --status-fd 1 --verify release.json.asc release.json | \
+            awk -v key="$signer" '$2=="VALIDSIG" && $NF==key {n++} END {exit n!=1}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agpc-ready-20261222-stable-signature
+          path: ${{ runner.temp }}/release.json.asc
+          if-no-files-found: error
+          retention-days: 7

@@ -3,10 +3,6 @@ name: Publish native AGPC Pages entrypoints
 on:
   workflow_dispatch:
     inputs:
-      mac_installer_only:
-        description: Publish the signed Apple Silicon installer without replacing the controller
-        type: boolean
-        default: false
       windows_only:
         description: Preserve the signed site and update only agpc.exe
         type: boolean
@@ -24,34 +20,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  macos-native-controller:
-    permissions:
-      contents: read
-    runs-on: macos-15
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify the pinned Apple Silicon installer
-        if: inputs.mac_installer_only
-        run: |
-          command -v gpgv >/dev/null || brew install gnupg
-          bash agpc-mac.sh --verify
-      - name: Execute the pinned controller on native macOS ARM64
-        if: "!inputs.mac_installer_only"
-        run: python3 scripts/verify_native_mac.py
-      - name: Save native controller evidence
-        if: "!inputs.mac_installer_only"
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-mac-controller-acceptance
-          path: .cache/native-mac-acceptance/
-          if-no-files-found: error
-
   build:
-    needs: macos-native-controller
-    if: github.ref == 'refs/heads/main' && !(inputs.mac_installer_only && inputs.windows_only)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -75,18 +45,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MEDGE_APT_SIGNING_PASSPHRASE: ${{ secrets.MEDGE_APT_SIGNING_PASSPHRASE }}
         run: |
-          if [ "${{ inputs.mac_installer_only }}" = "true" ]; then
-            python3 scripts/publish_native.py restore-and-overlay-mac-installer . apt-site \
-              --evidence "$RUNNER_TEMP/native-pages-verification.json"
-            bash apt-site/agpc-mac.sh --plan
-            exit 0
-          fi
           if [ "${{ inputs.windows_only }}" = "true" ]; then
             python3 scripts/publish_native.py restore-and-overlay-windows . apt-site \
               --evidence "$RUNNER_TEMP/native-pages-verification.json"
           else
             python3 scripts/publish_native.py restore-and-overlay . apt-site \
               --evidence "$RUNNER_TEMP/native-pages-verification.json"
+            # No native ARM acceptance. Keep both legacy binaries frozen.
+            jq -e '(.changed_paths | type == "array") and
+              all(.changed_paths[]; . != "agpc" and . != "agpc-arm64.exe")' \
+              "$RUNNER_TEMP/native-pages-verification.json" >/dev/null
           fi
           bash apt-site/agpc.sh --help
           bash apt-site/agpc-all.sh --help
