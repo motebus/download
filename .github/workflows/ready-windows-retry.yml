@@ -1,0 +1,105 @@
+name: Publish Windows Ready retry preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      restore:
+        description: Restore the verified December 23 site after this promotion
+        type: boolean
+        default: false
+
+concurrency:
+  group: medge-apt-pages
+  cancel-in-progress: false
+permissions: {}
+
+jobs:
+  assemble:
+    if: github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Preserve the deployed site and verify the Windows download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESTORE: ${{ inputs.restore }}
+        run: |
+          set -euo pipefail
+          gh api repos/motebus/download/actions/artifacts/17681199144/zip > base.zip
+          echo "cbd736c035299d406a3983788ad0fc350fb7552ade4785e4caec929d8cf0cd62  base.zip" | sha256sum -c -
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          from publish_native import current_pages, extract_site, require, snapshot
+
+          site = Path("apt-site")
+          extract_site(Path("base.zip"), site)
+          base = snapshot(site)
+          exe = "agpc-ready-win.exe"
+          tag = "agpc-ready-win-v0.1.0-mote-retry.20261223.3"
+          release = "https://github.com/motebus/download/releases/"
+          expected = "6ebfa956ccee651ab997c8436935c275cf43505d2cdd3f03d5c5012096e16c9b"
+          require(base[exe] == "cc4e43a4207ef351745b2d2fd42279a4d540d14a11bc0b21b81be059fb1b8e93", "unexpected Windows baseline")
+          require(base["index.html"] == "bd7b6e5722f4865c3a618cc0227b9edd971864bcc54e586c08b377b010599742", "unexpected landing page")
+          live = current_pages()
+          restore = os.environ["RESTORE"] == "true"
+          if restore:
+              from publish_native import gh_json
+              run = gh_json(f"repos/motebus/download/actions/runs/{live['run_id']}")
+              require(run["path"] == ".github/workflows/ready-windows-retry.yml" and run["head_sha"] == os.environ["GITHUB_SHA"], "unexpected deployment")
+          else:
+              require(live["run_id"] == 51380535495 and live["artifact_id"] == 17681199144, "site advanced")
+              subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "3", "--max-time", "180",
+                              "--max-filesize", "51411456", "-o", str(site / exe), f"{release}download/{tag}/{exe}"], check=True)
+              page = site / "index.html"
+              html = page.read_bytes()
+              first = html.index(b'<p><a href="agpc-ready-win.exe">')
+              end = html.index(b'</p>', html.index(b'<p>ARM64 remains', first)) + 4
+              windows = (
+                  '<p><a href="agpc-ready-win.exe">Download agpc-ready-win.exe (x86-64)</a>'
+                  ' &mdash; unsigned experimental Mote recovery preview, December 23, 2026.</p>\n'
+                  '<pre>curl.exe -fL https://motebus.github.io/download/agpc-ready-win.exe -o agpc-ready-win.exe\n'
+                  'Get-FileHash .\\agpc-ready-win.exe -Algorithm SHA256</pre>\n'
+                  f'<p>SHA-256 <code>{expected}</code></p>\n'
+                  '<p>Compare the hash with the value above before running setup and approving Windows UAC. '
+                  'This native Windows installer runs without Docker or WSL.</p>\n'
+                  '<p>This access preview configures Proxy, Transport and moted to retry after 5 seconds, '
+                  '15 seconds and then 60 seconds on subsequent failures. It includes Proxy. Missing Transport and moted '
+                  'services require separate installation. Recovery can interrupt connectivity for a minute or longer.</p>\n'
+                  '<p>Persistent uChat and Redis require separate setup. The ARM64 download remains the earlier preview. '
+                  f'<a href="{release}tag/{tag}">Windows x64 release notes and known limitations</a></p>'
+              )
+              page.write_bytes(html[:first] + windows.encode() + html[end:])
+              after = snapshot(site)
+              require(after[exe] == expected and (site / exe).stat().st_size == 51411456, "installer mismatch")
+              require(base.keys() == after.keys() and {k for k in base if base[k] != after[k]} == {exe, "index.html"}, "unexpected site change")
+          require(current_pages() == live, "concurrent deployment")
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apt-site
+          retention-days: 30
+          include-hidden-files: true
+
+  deploy:
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          timeout: '1800000'
