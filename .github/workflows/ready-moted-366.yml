@@ -1,7 +1,12 @@
 name: Publish Ready with MoteD 3.6.6-1
+run-name: ${{ inputs.hashes_only && 'ready-hashes-17e190d9ed05e1c462e68edff2d5159b85de241020152a459982ca8c1b4513cc' || github.workflow }}
 on:
   workflow_dispatch:
     inputs:
+      hashes_only:
+        description: Sign the four pinned SHA-256 values only, without deployment
+        type: boolean
+        default: false
       checksums_only:
         description: Sign the pinned DEB checksums without deploying
         type: boolean
@@ -14,12 +19,73 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: medge-apt-pages
+  group: ${{ inputs.hashes_only && 'ready-hashes-17e190d9ed05e1c462e68edff2d5159b85de241020152a459982ca8c1b4513cc' || 'medge-apt-pages' }}
   cancel-in-progress: false
 
 jobs:
+  manifest-hashes:
+    if: inputs.hashes_only && inputs.checksums_only && inputs.rollback_run == '' && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == 'motebus' && github.triggering_actor == 'motebus' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    steps:
+      - name: Verify protected release and unique dispatch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/motebus/download/environments/release |
+            jq -e 'any(.protection_rules[]; .type == "required_reviewers") and
+              (.deployment_branch_policy.protected_branches == true or .deployment_branch_policy.custom_branch_policies == true)' >/dev/null
+          gh api repos/motebus/download/branches/main |
+            jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha' >/dev/null
+          gh api --paginate 'repos/motebus/download/actions/workflows/ready-moted-366.yml/runs?per_page=100' |
+            jq -se --arg id "$GITHUB_RUN_ID" '[.[].workflow_runs[] | select(.display_title == "ready-hashes-17e190d9ed05e1c462e68edff2d5159b85de241020152a459982ca8c1b4513cc") | (.id|tostring)] == [$id]' >/dev/null
+      - name: Materialize only the fixed hash list
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > SHA256SUMS <<'ENDLIST'
+          0edd6f662f590cce08914796f01c5880e7407643d874803008aa790a2487de41
+          5d94d41913bc64c7d30d5a60b3a4e11188392b8f9fcffc9e18b908d0e5f8454a
+          cd0055a0bde71d58111d9b6ac4950379453e49779f5bc2fb7a0aa98cfe2641e8
+          d11f42105a9f7139bc887f03ed54d8edc6c765fef2570200691ce93b4c29a572
+          ENDLIST
+          echo '17e190d9ed05e1c462e68edff2d5159b85de241020152a459982ca8c1b4513cc  SHA256SUMS' | sha256sum -c -
+      - name: Sign only the verified manifest
+        shell: bash
+        env:
+          ARCHIVE_KEY: ${{ secrets.MEDGE_APT_SIGNING_KEY }}
+          ARCHIVE_PASSPHRASE: ${{ secrets.MEDGE_APT_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          signer=AECAA1DCDAF19C7B7FEAF0C082A0E180EDAEA7A0
+          printf '%s' "$ARCHIVE_KEY" | gpg --batch --import
+          unset ARCHIVE_KEY
+          printf '%s\n' "$ARCHIVE_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$signer" --digest-algo SHA256 --armor --detach-sign SHA256SUMS
+          unset ARCHIVE_PASSPHRASE
+          gpg --batch --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS | \
+            awk -v key="$signer" '$2=="VALIDSIG" && $NF==key {n++} END {exit n!=1}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ready-hashes
+          path: |
+            SHA256SUMS
+            SHA256SUMS.asc
+          if-no-files-found: error
+          retention-days: 7
+
   checksums:
-    if: inputs.checksums_only && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    if: inputs.hashes_only == false && inputs.checksums_only && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release
@@ -61,7 +127,7 @@ jobs:
           retention-days: 7
 
   assemble:
-    if: inputs.checksums_only == false && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
+    if: inputs.hashes_only == false && inputs.checksums_only == false && github.repository == 'motebus/download' && github.ref == 'refs/heads/main' && github.actor == 'motebus' && github.triggering_actor == 'motebus'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release
