@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api repos/motebus/download/environments/release |
-            jq -e 'any(.protection_rules[]; .type == "required_reviewers") and
+            jq -e 'any(.protection_rules[]; .type == "branch_policy") and
               (.deployment_branch_policy.protected_branches == true or .deployment_branch_policy.custom_branch_policies == true)' >/dev/null
           gh api repos/motebus/download/branches/main |
             jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha' >/dev/null
