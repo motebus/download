@@ -1,10 +1,10 @@
 name: Publish Ready with MoteD 3.6.6-1
-run-name: ${{ inputs.hashes_only && 'ready-hashes-0eb9d574975f409f80d2b70518a1084936843f73ebdb7704f7040f8d88b85f02' || github.workflow }}
+run-name: ${{ inputs.hashes_only && 'ready-hashes-25c36039f508099d62296e8c08897790bcc1d3e723e50f831209e286f64c1280' || github.workflow }}
 on:
   workflow_dispatch:
     inputs:
       hashes_only:
-        description: Sign the three pinned SHA-256 values only, without deployment
+        description: Sign the two pinned SHA-256 values only, without deployment
         type: boolean
         default: false
       checksums_only:
@@ -19,7 +19,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.hashes_only && 'ready-hashes-0eb9d574975f409f80d2b70518a1084936843f73ebdb7704f7040f8d88b85f02' || 'medge-apt-pages' }}
+  group: ${{ inputs.hashes_only && 'ready-hashes-25c36039f508099d62296e8c08897790bcc1d3e723e50f831209e286f64c1280' || 'medge-apt-pages' }}
   cancel-in-progress: false
 
 jobs:
@@ -45,17 +45,16 @@ jobs:
           gh api repos/motebus/download/branches/main |
             jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha' >/dev/null
           gh api --paginate 'repos/motebus/download/actions/workflows/ready-moted-366.yml/runs?per_page=100' |
-            jq -se --arg id "$GITHUB_RUN_ID" '[.[].workflow_runs[] | select(.display_title == "ready-hashes-0eb9d574975f409f80d2b70518a1084936843f73ebdb7704f7040f8d88b85f02") | (.id|tostring)] == [$id]' >/dev/null
+            jq -se --arg id "$GITHUB_RUN_ID" '[.[].workflow_runs[] | select(.display_title == "ready-hashes-25c36039f508099d62296e8c08897790bcc1d3e723e50f831209e286f64c1280") | (.id|tostring)] == [$id]' >/dev/null
       - name: Materialize only the fixed hash list
         shell: bash
         run: |
           set -euo pipefail
           cat > SHA256SUMS <<'ENDLIST'
-          64316685bb93047da306ad972ae268af95e7e3cfb916821e01d69b77fc7138f9
-          70b9c68569c8ed4f3cb2cb9bbe73970e79e8107c3866065ebf2e5b03131a5d85
-          7c23ea3ed57d86055c1220155db171923b21046f7ab1841e8e02660730f0025d
+          36ce07c001048d1d0ba20820e7e2ece0d46907bd1e6d68a5b1b122193593ba2c
+          aeaa569482c9477356a7cbfcfb22d06bba0fe195f084d7d03e49a1ea194349a3
           ENDLIST
-          echo '0eb9d574975f409f80d2b70518a1084936843f73ebdb7704f7040f8d88b85f02  SHA256SUMS' | sha256sum -c -
+          echo '25c36039f508099d62296e8c08897790bcc1d3e723e50f831209e286f64c1280  SHA256SUMS' | sha256sum -c -
       - name: Sign only the verified manifest
         shell: bash
         env:
