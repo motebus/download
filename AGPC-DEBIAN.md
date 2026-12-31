@@ -2,7 +2,7 @@
 
 # AGPC (Agent Computer) Debian Distribution
 
-The current AGPC entry points are native Linux [`agpc.sh`](agpc.sh) and
+The current AGPC entry points are native Linux [`agpc-ready.sh`](https://motebus.github.io/download/agpc-ready.sh) and
 [`agpc-all.sh`](agpc-all.sh). Windows native integration is planned. The former
 macOS Docker bootstrap is retired and is not an AGPC installation path.
 
@@ -86,7 +86,7 @@ The preserved Debian installer is
 **https://motebus.github.io/download/agent-sphere-apps.sh**.
 Its [signature](https://motebus.github.io/download/agent-sphere-apps.sh.asc) and
 [source record](https://motebus.github.io/download/agent-sphere-apps.source.json)
-remain tied to the reviewed Debian release. The `agpc.sh` Pages path now serves
+remain tied to the reviewed Debian release. The `agpc-ready.sh` Pages path serves
 the separate native CLI preview. Use the explicit Debian path for this edition.
 
 The installer downloads and verifies the official upstream Obsidian DEB, then

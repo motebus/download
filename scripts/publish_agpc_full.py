@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,7 +25,6 @@ def verify_signature(keyring, site, name):
 
 
 def ready_platform_aliases(site, keyring, before):
-    verify_signature(keyring, site, "agpc-native-SHA256SUMS")
     verify_signature(keyring, site, "agpc-mac.sh")
     checksums = (site / "agpc-native-SHA256SUMS").read_text().splitlines()
     native.require(
@@ -145,11 +145,99 @@ def update_ready_index(site):
                        for name in ("agpc-ready.sh", "agpc-ready-win.exe", "agpc-ready-mac.sh")),
                    "Ready platform links missing from download page")
     native.require((site / "agpc-full.sh").is_file(), "Full installer missing from download site")
-    index.write_bytes(updated)
+    native.require(b"agpc.sh" not in updated and b"agpc.source.json" not in updated,
+                   "retired Linux links remain")
+    if updated != index.read_bytes():
+        index.write_bytes(updated)
+
+
+STANDARD = ("agpc.sh", "agpc.source.json")
+READY = {name: name.replace("agpc.", "agpc-ready.", 1)
+         for asset in STANDARD for name in (asset, asset + ".asc")}
+
+
+def verify_ready(root, site, inventory, *, standard=False):
+    """Check both original signatures and the exact reviewed Standard producer."""
+    keyring = root / "medge-archive-keyring.gpg"
+    record = json.loads((root / "scripts/agpc-core-profile-publication.json").read_text())
+    native.require(record["schema"] == "agpc-core-profile.publication-inputs/v1"
+                   and record["source_project"] == 1341 and record["source_ref"] == "main"
+                   and re.fullmatch(r"[a-f0-9]{40}", record["source_commit"])
+                   and re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+-[0-9]+", record["installer_tag"]),
+                   "unexpected Standard producer")
+    for asset in STANDARD:
+        name = asset if standard else READY[asset]
+        native.require(name in inventory and name + ".asc" in inventory,
+                       "missing signed installer or receipt")
+        verify_signature(keyring, site, name)
+        actual = {"sha256": inventory[name], "bytes": (site / name).stat().st_size}
+        native.require(record["assets"][asset] == actual,
+                       "Standard asset differs from the approved producer")
+    source = json.loads((site / (STANDARD[1] if standard else READY[STANDARD[1]])).read_text())
+    native.require(source == {
+        "schema": "agpc-installer-source/v4", "repository": native.REPOSITORY,
+        "tag": record["installer_tag"], "source_commit": record["source_commit"],
+        "asset": STANDARD[0], "profile": "standard",
+        "sha256": record["assets"][STANDARD[0]]["sha256"],
+    }, "Ready source binding mismatch")
+
+
+def verify_standard_inventory(root, site, inventory, *, standard=False):
+    verify_signature(root / "medge-archive-keyring.gpg", site, "agpc-native-SHA256SUMS")
+    sums = (site / "agpc-native-SHA256SUMS").read_text().splitlines()
+    for name in STANDARD:
+        expected = inventory[name if standard else READY[name]]
+        native.require([line for line in sums if line.endswith("  " + name)]
+                       == [f"{expected}  {name}"], "Ready differs from signed native inventory")
+
+
+def stage_ready(root, site):
+    """The restored site must already contain the approved Ready quartet."""
+    before = native.snapshot(site)
+    verify_ready(root, site, before)
+    verify_standard_inventory(root, site, before)
+    aliases = ready_platform_aliases(site, root / "medge-archive-keyring.gpg", before)
+    native.require(all(before.get(alias) == before[original] for alias, original in aliases.items()),
+                   "platform aliases must already match the signed site")
+    # Never remove a different, partially staged or unrecognised installer.
+    if not before.keys().isdisjoint(READY):
+        verify_ready(root, site, before, standard=True)
+    update_ready_index(site)
+    for name in READY:
+        (site / name).unlink(missing_ok=True)
+    after = native.snapshot(site)
+    native.verify_preservation(before, after, set(READY) | {"index.html"})
+    native.require(not set(READY).intersection(after), "retired files remain")
+
+
+def prepare_ready(root, signed, site, dist):
+    """Offline export from a private signed site. Neither output may exist."""
+    paths = (signed.resolve(), site.resolve(), dist.resolve())
+    native.require(len(set(paths)) == 3 and not any(a in b.parents for a in paths for b in paths)
+                   and not site.exists() and not dist.exists(), "use disjoint new output directories")
+    native.require(signed.is_dir() and not signed.is_symlink(), "expected signed site directory")
+    inventory = native.snapshot(signed)
+    verify_ready(root, signed, inventory, standard=True)
+    shutil.copytree(signed, site, symlinks=True)
+    native.require(native.snapshot(site) == inventory, "staged site changed while copying")
+    for original, name in READY.items():
+        native.require(not (site / name).is_dir(), "unexpected directory at Ready path")
+        shutil.copy2(site / original, site / name)
+    stage_ready(root, site)
+    native.verify_preservation(inventory, native.snapshot(site), set(READY) | set(READY.values()) | {"index.html"})
+    dist.mkdir()
+    for name in READY.values():
+        shutil.copy2(site / name, dist / name)
+    expected = {name: inventory[original] for original, name in READY.items()}
+    native.require(native.snapshot(dist) == expected, "Ready release export differs")
+    verify_ready(root, dist, expected)
 
 
 def stage_alias(root, site, entrypoint):
-    stem, profile = ("agpc", "standard") if entrypoint == "ready" else ("agpc-all", "full")
+    if entrypoint == "ready":
+        return stage_ready(root, site)
+    native.require(entrypoint == "full", "unknown entrypoint")
+    stem, profile = "agpc-all", "full"
     installer = stem + ".sh"
     receipt = stem + ".source.json"
     aliases = {
@@ -170,14 +258,9 @@ def stage_alias(root, site, entrypoint):
         "the signed source record must describe the selected deployed installer",
     )
 
-    if entrypoint == "ready":
-        aliases.update(ready_platform_aliases(site, keyring, before))
     for alias, canonical in aliases.items():
         shutil.copy2(site / canonical, site / alias)
     changed = set(aliases)
-    if entrypoint == "ready":
-        update_ready_index(site)
-        changed.add("index.html")
     after = native.snapshot(site)
     native.verify_preservation(before, after, changed)
     native.require(
@@ -192,9 +275,15 @@ def main():
     parser.add_argument("site", type=Path)
     parser.add_argument("--entrypoint", choices=("full", "ready", "mac-ready"), default="full")
     parser.add_argument("--release-dist", type=Path)
+    parser.add_argument("--signed-standard", type=Path,
+                        help="offline Ready export from a freshly signed private site")
     args = parser.parse_args()
+    if args.signed_standard is not None:
+        if args.entrypoint != "ready" or args.release_dist is None:
+            parser.error("--signed-standard requires --entrypoint ready and --release-dist")
+        return prepare_ready(args.root, args.signed_standard, args.site, args.release_dist)
     if (args.entrypoint == "mac-ready") != (args.release_dist is not None):
-        parser.error("--release-dist must be used with mac-ready")
+        parser.error("--release-dist requires mac-ready or offline Ready export")
     base = native.restore_current(args.site)
     if args.entrypoint == "mac-ready":
         revision = os.environ["GITHUB_SHA"]

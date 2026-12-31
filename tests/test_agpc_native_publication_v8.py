@@ -127,7 +127,7 @@ class ProfilePublicationTests(unittest.TestCase):
         self.assertNotIn('Package: model-grid\n', packages)
         self.assertIn('Package: agpc-apps\n', packages)
 
-    def test_future_native_overlay_keeps_new_profiles_instead_of_preview(self):
+    def test_private_signed_site_keeps_new_profiles_instead_of_preview(self):
         (self.root/'scripts').mkdir()
         (self.root/'scripts/native-index.html').write_text('profiles')
         (self.site/'agent-sphere-apps.sh').write_text('old alias')
@@ -138,10 +138,10 @@ class ProfilePublicationTests(unittest.TestCase):
             self.assertIn('agpc-all.sh',names)
             for name in names:(site/(name+'.asc')).write_text('signature fixture')
         before=native.snapshot(self.site)
-        with patch.object(native,'assemble',return_value=({},record,files)), \
+        with patch.object(native,'assemble_private',return_value=({},record,files)), \
              patch.object(profiles,'activated_files',return_value=({'aggregate_tag':'new'},selected)), \
              patch.object(native,'sign_files',side_effect=sign):
-            native.overlay(self.root,self.site,Path(self.temp.name)/'evidence.json')
+            native._stage_signed(self.root,self.site,Path(self.temp.name)/'evidence.json')
         self.assertEqual((self.site/'agpc.sh').read_bytes(),selected['agpc.sh'])
         self.assertEqual((self.site/'agpc-all.sh').read_bytes(),selected['agpc-all.sh'])
         self.assertEqual((self.site/'agpc-apps.sh').read_bytes(),selected['agpc-apps.sh'])

@@ -127,7 +127,10 @@ def index_html(root):
     source_path = root / 'agpc.source.json'
     source = json.loads(source_path.read_text()) if source_path.is_file() else {}
     if source.get('schema') != 'agpc-installer-source/v4':
-        return raw.encode()
+        # Historical sites predate the signed Ready entry.
+        return raw.replace('agpc-ready.sh', 'agpc.sh').replace(
+            'agpc-ready.source.json', 'agpc.source.json').replace('Ready (Ubuntu)', 'Standard').replace(
+            'Ready installation', 'Standard installation').replace('<p>Ready:', '<p>Standard:').encode()
     import publish_apt
     config = publish_apt.load_agent_computer_overlay(root)
     require(config['schema'] == publish_apt.AGENT_COMPUTER_CORE_SCHEMA, 'Mesh download links require the Core cohort')

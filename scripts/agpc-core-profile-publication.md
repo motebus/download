@@ -129,3 +129,38 @@ Manager/medge; a renamed launcher alone cannot satisfy admission. Native checks,
 including owner CDP retention, must succeed before Pages deployment. Source
 checks, building an unsigned bundle, or publishing a preview do not assert
 complete AGPC readiness.
+
+## Linux Ready export for review
+
+Keep the private Standard input names in the producer manifest. An approved
+signing run supplies the complete staged site, including the Standard script,
+its source receipt, both detached signatures and the signed native inventory.
+Use a fresh output directory for each rehearsal.
+
+```bash
+python3 scripts/publish_agpc_full.py . pages-preview --entrypoint ready \
+  --signed-standard signed-site --release-dist ready-assets
+bash -n pages-preview/agpc-ready.sh
+bash pages-preview/agpc-ready.sh --help
+```
+
+This offline mode never calls GitHub. It checks the source tag, commit, profile,
+asset hashes and archive signatures, then copies the original signed bytes.
+Only the four Ready files in `ready-assets` belong in a new Linux Ready
+release. Preserve historical releases and tags. The receipt and signed native
+inventory retain the original Standard keys. Map those keys to the Ready
+filenames for verification. Discard both outputs if the command fails.
+
+The existing Pages `ready` operation validates the deployed Ready set against
+the same record. Repeating it requires no public Standard alias. Full, Mesh,
+Apps, Windows and macOS remain separate. Before cutover, coordinate the
+historical WSL download clients, the Windows-only smoke command and the
+protected activation job. The latter must pass the prepared Pages output to
+the existing acceptance and deployment steps. Keep the last verified complete
+site for rollback. Rehearse restoring it before promotion. A missing or
+expired deployment artifact requires recovery through the original publisher.
+
+Do not promote an existing review sample. Use a new approved release record,
+the matching signed installer and the original native acceptance results.
+Verify the four public Ready files and the absence of the retired script,
+receipt and signatures after cutover.

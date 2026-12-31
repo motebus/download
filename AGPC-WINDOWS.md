@@ -1,12 +1,14 @@
 # AGPC on Windows (preview)
 
+> The WSL examples below document historical releases. The native Windows download is [agpc-ready-win.exe](https://motebus.github.io/download/agpc-ready-win.exe).
+
 | Script | Use |
 | --- | --- |
 | `agpc-win.ps1` | New Windows PC: install WSL 2 / Ubuntu, create `jujue`, install AGPC, enable Ubuntu startup after Windows boot. |
 | `agpc.ps1` | Existing prepared Ubuntu: update AGPC packages. |
 | `agpc-win-uninstall.ps1` | Delete one selected Ubuntu and its AGPC tasks; retain WSL and other distributions. |
 | `agpc-unistall.ps1` | Remove AGPC packages; retain Ubuntu and owner data. The requested filename spelling is intentional. |
-| `agpc.sh` | Native Linux installation and updates. |
+| [`agpc-ready.sh`](https://motebus.github.io/download/agpc-ready.sh) | Native Linux installation and updates. |
 
 Run PowerShell as the Windows account that owns Ubuntu. Download and run are separate steps.
 
@@ -58,7 +60,7 @@ Inside Ubuntu, run `sudo agpc-manager`. If password setup was skipped, set it lo
 
 Setup state and logs: `%LOCALAPPDATA%\AGPC-Win\<Distro>`. Linux package result: `/var/lib/agpc-win/result.json`. Detailed upstream logs: `/var/lib/agpc-install.*/`. On failure, read the error and rerun the same command. Passwords are never saved by these wrappers.
 
-Both scripts call the permanent `https://motebus.github.io/download/agpc.sh` and retain its package, checksum, migration and SSH checks. They perform no Docker operations. Package installation is not full runtime readiness: models, network identities, remote access and end-to-end AGPC operation require separate verification.
+Both historical WSL scripts depend on the retired Linux URL. Use them only after the Windows maintainer has published compatible, verified wrappers. Native Windows uses a separate installer. They perform no Docker operations. Package installation is not full runtime readiness: models, network identities, remote access and end-to-end AGPC operation require separate verification.
 
 ## Uninstall
 

@@ -94,7 +94,7 @@ jobs:
           python3 "$RUNNER_TEMP/agpc-public-source/scripts/publish_agpc_apt.py" \
             "$RUNNER_TEMP/agpc-public-source" "$GITHUB_WORKSPACE/apt-site" \
             --evidence "$RUNNER_TEMP/agpc-promotion.json"
-          bash "$GITHUB_WORKSPACE/apt-site/agpc.sh" --help
+          bash "$GITHUB_WORKSPACE/apt-site/agpc-ready.sh" --help
           bash "$GITHUB_WORKSPACE/apt-site/agpc-mesh.sh" --help
           bash "$GITHUB_WORKSPACE/apt-site/agpc-all.sh" --help
           bash "$GITHUB_WORKSPACE/apt-site/agpc-apps.sh" --help
@@ -102,13 +102,13 @@ jobs:
         working-directory: source
         run: |
           gpgv --keyring ./medge-archive-keyring.gpg "$GITHUB_WORKSPACE/apt-site/dists/stable/InRelease"
-          for name in agent-computer-apt-overlay.json agpc.sh agpc.source.json agpc-mesh.sh agpc-mesh.source.json agpc-all.sh agpc-all.source.json agpc-apps.sh agpc-apps.source.json uninstall.sh; do
+          for name in agent-computer-apt-overlay.json agpc-ready.sh agpc-ready.source.json agpc-mesh.sh agpc-mesh.source.json agpc-all.sh agpc-all.source.json agpc-apps.sh agpc-apps.source.json uninstall.sh; do
             gpgv --keyring ./medge-archive-keyring.gpg \
               "$GITHUB_WORKSPACE/apt-site/$name.asc" "$GITHUB_WORKSPACE/apt-site/$name"
           done
           cmp --silent "$RUNNER_TEMP/agpc-public-source/uninstall.sh" "$GITHUB_WORKSPACE/apt-site/uninstall.sh"
-          cmp --silent "$GITHUB_WORKSPACE/apt-site/agpc-mesh.sh" "$GITHUB_WORKSPACE/apt-site/agpc.sh"
-          for name in agpc-core.sh agpc-core.source.json agpc-core.sh.asc agpc-core.source.json.asc; do
+          cmp --silent "$GITHUB_WORKSPACE/apt-site/agpc-mesh.sh" "$GITHUB_WORKSPACE/apt-site/agpc-ready.sh"
+          for name in agpc.sh agpc.source.json agpc.sh.asc agpc.source.json.asc agpc-core.sh agpc-core.source.json agpc-core.sh.asc agpc-core.source.json.asc; do
             test ! -e "$GITHUB_WORKSPACE/apt-site/$name"
             test ! -L "$GITHUB_WORKSPACE/apt-site/$name"
           done

@@ -56,7 +56,7 @@ jobs:
               all(.changed_paths[]; . != "agpc" and . != "agpc-arm64.exe")' \
               "$RUNNER_TEMP/native-pages-verification.json" >/dev/null
           fi
-          bash apt-site/agpc.sh --help
+          bash apt-site/agpc-ready.sh --help
           bash apt-site/agpc-all.sh --help
           if [ "${{ inputs.windows_only }}" = "true" ]; then
             bash -n apt-site/agpc-apps.sh
